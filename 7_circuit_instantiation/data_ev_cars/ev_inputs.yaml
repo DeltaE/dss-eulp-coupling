@@ -60,7 +60,7 @@ months:
 
 # Check curve of ev_cars: session_rows, under data_ev/ (a copy of the Team-Nando files).
 check_curve:
-  folder: data_ev/without_daily_plug_in_factor
+  folder: without_daily_plug_in_factor
   typical: "Weekday - Level 2 - Diversified (Median) of 100 EVs.csv"
   stress: "Weekday - Level 2 - Diversified (75th percentile) of 100 EVs.csv"
   source: "Team-Nando, EV-Demand-Profiles, at commit 348e1413753ed21c10535706ed8fc3cb5bab0ec9: https://github.com/Team-Nando/EV-Demand-Profiles/tree/348e1413753ed21c10535706ed8fc3cb5bab0ec9"

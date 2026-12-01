@@ -42,6 +42,7 @@ from ev_control import cheap_intervals, forecast_curve, forecast_days, valley_fi
 from storage_control import (_energy, _plan, best_start, best_window_start, schedule,  # noqa: E402
                              schedule_days)
 from test_caller_settings import _ensure_local_yaml  # noqa: E402
+from test_ev_cars import nhts_extract_file  # noqa: E402
 
 DEPLOY = os.path.join(REPO_ROOT, "7_circuit_instantiation", "power_flow_sim_daily_EV_STO_DG_deploy.py")
 PHASE5B = os.path.join(REPO_ROOT, "5b_profile_generation", "find_max_day_curve_impl.py")
@@ -319,10 +320,10 @@ def test_loadshape_building_keeps_text_names():
 # EV cars over a window (D8 to D12, F2, F3)
 # ---------------------------------------------------------------------------
 def _nhts_30022175():
-    """The vehicle-day of section 4b, from the tracked extract: household 30022175
-    vehicle 1, home at 18:40 for 740 minutes (intervals 18:30 to 07:00)."""
-    days = pd.read_csv(os.path.join(REPO_ROOT, "7_circuit_instantiation", "data_ev_cars",
-                                    "NC_nhts2017_vehicle_days.csv"),
+    """The vehicle-day of section 4b, from the NC weekday extract in nhts_extract_dir
+    (the test is skipped without it): household 30022175 vehicle 1, home at 18:40 for
+    740 minutes (intervals 18:30 to 07:00)."""
+    days = pd.read_csv(nhts_extract_file("NC_nhts2017_vehicle_days.csv"),
                        dtype={"HOUSEID": str, "TDAYDATE": str, "TRAVDAY": str, "day_class": str})
     return days[(days["HOUSEID"] == "30022175") & (days["VEHID"] == 1)].iloc[0]
 
@@ -592,9 +593,11 @@ def test_weekend_charging_share_and_inputs():
         files = load_inputs(INPUTS_PATH, value_set)["weekend_files"]
         assert files == {"evwatts_residential": "evwatts_residential_l2_weekend.csv",
                          "nhts": "{state}_nhts2017_vehicle_days_weekend.csv"}
+    # the weekend NHTS extracts are files that prepare_data.py builds
+    with open(os.path.join(REPO_ROOT, "configs", "data_manifest.yaml"), encoding="utf-8") as f:
+        built = [e["file"] for e in yaml.safe_load(f)["nhts"]["files"]]
     for state in ("NC", "TX"):
-        assert os.path.exists(os.path.join(REPO_ROOT, "7_circuit_instantiation", "data_ev_cars",
-                                           files["nhts"].format(state=state)))
+        assert files["nhts"].format(state=state) in built
 
 
 # ---------------------------------------------------------------------------

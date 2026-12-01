@@ -25,7 +25,7 @@ Version: 0.1
 import os
 import pandas as pd
 
-def process_vehicle_data(CURRENT_DIR, profile_folder, profile_file):
+def process_vehicle_data(profiles_dir, profile_folder, profile_file):
     """
     Return the EV curve: the 96 fifteen-minute means of profile_file in
     profile_folder under CURRENT_DIR. Each mean is sum(values[i:i+15]) / 15
@@ -45,7 +45,7 @@ def process_vehicle_data(CURRENT_DIR, profile_folder, profile_file):
     """
     list_vals_use_ev_15 = []
 
-    l_ev_use = pd.read_csv(os.path.join(CURRENT_DIR, profile_folder, profile_file))
+    l_ev_use = pd.read_csv(os.path.join(profiles_dir, profile_folder, profile_file))
     l_ev_use.columns.values[1] = 'Values'
     list_vals_use = l_ev_use['Values'].tolist()
     # Calculate the 15-minute averages

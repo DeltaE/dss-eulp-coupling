@@ -6,7 +6,8 @@ smart_ds_base: "D:/lvg"     # topology smart_ds_root = smart_ds_base / topology.
 # Holds Metadata_<ST>_Residential/ and Metadata_<ST>_Commercial/<ST>_baseline_metadata_and_annual_results.csv, ST = NC, TX.
 eulp_metadata_root: "D:/lvg/eulp_metadata"
 runs_root: "runs"           # per-case provenance output (repo-relative or absolute)
-# Only for 7_circuit_instantiation/fetch_tou_rates.py, a maintainer step outside --all:
+# Only for prepare_data.py (when it has to fetch a URDB rate) and for
+# 7_circuit_instantiation/fetch_tou_rates.py, a maintainer step outside --all:
 # a text file that holds an OpenEI API key.
 openei_api_key_file: "path/to/OPENEI_API_KEY.txt"
 # Only for 7_circuit_instantiation/build_nhts_extract.py: the unpacked 2017 NHTS Csv.zip.
@@ -18,6 +19,24 @@ evwatts_raw_dir: "path/to/evwatts.public"
 # and session_rows, and evwatts_office_l2_weekday.csv (build_evwatts_extract.py
 # --venue office) under evwatts_sessions with a work share above 0.
 evwatts_extract_dir: "path/to/evwatts_extract"
+# The NHTS extract folder, outside the repository; prepare_data.py fills it. The Phase 7
+# deploy reads <STATE>_nhts2017_vehicle_days.csv there under ev_cars nhts_days and
+# session_rows, and <STATE>_nhts2017_vehicle_days_weekend.csv under nhts_days with
+# horizon_days above 1.
+nhts_extract_dir: "path/to/third_party/nhts_extract"
+# The EV profiles folder, outside the repository; prepare_data.py fills it. The Phase 7
+# deploy reads the check curve of ev_inputs.yaml there, in without_daily_plug_in_factor/,
+# under ev_cars session_rows.
+ev_profiles_dir: "path/to/third_party/ev_profiles"
+# The tariffs folder, outside the repository; prepare_data.py fills it and
+# fetch_tou_rates.py writes there. The Phase 7 deploy reads <STATE>_urdb_rate.json there
+# under ev_control offpeak_start.
+tariffs_dir: "path/to/third_party/tariffs"
+# Optional, only for prepare_data.py: a folder outside the repository that keeps the
+# exact source copies (Csv.zip, the two EV profile files, the two rate files). A copy
+# there with the manifest hash is used instead of a download, and a download is saved
+# there. Remove the "# " to set it.
+# third_party_sources_dir: "path/to/third_party/sources"
 
 # run_case.py derives the parquet roots from topology_registry.yaml (the parquet_data
 # folder beside each topology's opendss tree). local.yaml holds no parquet path.

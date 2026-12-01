@@ -281,18 +281,35 @@ def test_nhts_extract_day_type():
     assert days.loc[0, "window_min"] == 1290            # home 11:30, leaves 09:00: 21.5 h
 
 
-def test_weekend_nhts_files():
-    """The tracked weekend files hold Saturday and Sunday vehicle-days only, with the
-    columns of the weekday files, and nhts2017_extract.yaml records their counts."""
+def nhts_extract_file(name):
+    """The path of an NHTS extract in nhts_extract_dir of configs/local.yaml, the folder
+    prepare_data.py fills. Skips the test when the key is not set or the file is missing."""
+    import pytest
     import yaml
-    folder = os.path.join(REPO_ROOT, "7_circuit_instantiation", "data_ev_cars")
-    with open(os.path.join(folder, "nhts2017_extract.yaml"), encoding="utf-8") as f:
+    local_path = os.path.join(REPO_ROOT, "configs", "local.yaml")
+    local = {}
+    if os.path.exists(local_path):
+        with open(local_path, encoding="utf-8") as f:
+            local = yaml.safe_load(f) or {}
+    folder = local.get("nhts_extract_dir")
+    if not folder or not os.path.exists(os.path.join(folder, name)):
+        pytest.skip(f"needs {name} in nhts_extract_dir of configs/local.yaml; run python prepare_data.py --only nhts")
+    return os.path.join(folder, name)
+
+
+def test_weekend_nhts_files():
+    """The weekend extracts hold Saturday and Sunday vehicle-days only, with the
+    columns of the weekday extracts, and the tracked nhts2017_extract.yaml records their
+    counts."""
+    import yaml
+    with open(os.path.join(REPO_ROOT, "7_circuit_instantiation", "data_ev_cars", "nhts2017_extract.yaml"),
+              encoding="utf-8") as f:
         record = yaml.safe_load(f)["weekend"]
     for state in ("NC", "TX"):
         name = f"{state}_nhts2017_vehicle_days_weekend.csv"
         assert name in record["files"]
-        days = pd.read_csv(os.path.join(folder, name), dtype={"TRAVDAY": str, "day_class": str})
-        weekday = pd.read_csv(os.path.join(folder, f"{state}_nhts2017_vehicle_days.csv"), nrows=5)
+        days = pd.read_csv(nhts_extract_file(name), dtype={"TRAVDAY": str, "day_class": str})
+        weekday = pd.read_csv(nhts_extract_file(f"{state}_nhts2017_vehicle_days.csv"), nrows=5)
         assert list(days.columns) == list(weekday.columns) == NHTS_COLUMNS
         assert set(days["TRAVDAY"]) == {"07", "01"}
         for day, code in (("Saturday", "07"), ("Sunday", "01")):

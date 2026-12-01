@@ -420,16 +420,6 @@ for feeder in feeders:
         smartds_repairs.write_table(dst_folder / smartds_repairs.TABLE_FILE, repairs)
         print(f"\n✅ Created: {dst_folder_name}")
 
-        # ensure EV base data is present
-        EV_DATA_SRC = BASE_DIR / "data_ev"
-        if EV_DATA_SRC.exists():
-            shutil.copytree(EV_DATA_SRC, dst_folder / "data_ev", dirs_exist_ok=True)
-            print("  • Copied data_ev/ into circuit folder")
-        else:
-            print(f"[FAIL] {EV_DATA_SRC} not found. The EV generator in "
-                  f"{RUNNER_BASENAME} needs data_ev/ in every circuit folder.")
-            sys.exit(1)
-
         # paths
         loads_path = None; lshp_path = None
         for nm in os.listdir(dst_feeder_sub):

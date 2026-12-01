@@ -29,6 +29,9 @@ RUN_VALUES = {
     "mixes_file": "PIPELINE_MIXES_FILE",
     "pv_profile_file": "PIPELINE_PV_PROFILE_FILE",
     "evwatts_extract_dir": "PIPELINE_EVWATTS_EXTRACT_DIR",
+    "nhts_extract_dir": "PIPELINE_NHTS_EXTRACT_DIR",
+    "ev_profiles_dir": "PIPELINE_EV_PROFILES_DIR",
+    "tariffs_dir": "PIPELINE_TARIFFS_DIR",
 }
 
 

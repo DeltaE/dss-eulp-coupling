@@ -75,6 +75,16 @@ def read_api_key():
     return key
 
 
+def read_tariffs_dir():
+    """tariffs_dir of configs/local.yaml, the folder the rate files are written to."""
+    with open(os.path.join(REPO_ROOT, "configs", "local.yaml"), encoding="utf-8") as f:
+        local = yaml.safe_load(f) or {}
+    tariffs_dir = local.get("tariffs_dir")
+    if not tariffs_dir:
+        sys.exit("configs/local.yaml does not set tariffs_dir.")
+    return tariffs_dir
+
+
 def request_url(query, offset, key):
     params = {"version": 7, "format": "json", "api_key": key, "detail": "full",
               "sector": "Residential", "approved": "true", "address": query["address"],
@@ -158,6 +168,8 @@ def main():
         if st not in queries:
             sys.exit(f"State {st} is not in rate_queries.yaml.")
     key = read_api_key()
+    out_dir = read_tariffs_dir()
+    os.makedirs(out_dir, exist_ok=True)
     now = datetime.now(timezone.utc)
     now_ts = now.timestamp()
     for st in states:
@@ -170,7 +182,7 @@ def main():
         out = {"source_url": rate.get("uri"), "api_request": shown,
                "fetched_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "query": queries[st],
                "current": current, "candidates": listing, "rate": rate}
-        out_path = os.path.join(TARIFF_DIR, f"{st}_urdb_rate.json")
+        out_path = os.path.join(out_dir, f"{st}_urdb_rate.json")
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1, sort_keys=True)
             f.write("\n")

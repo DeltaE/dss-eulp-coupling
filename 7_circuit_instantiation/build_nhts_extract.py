@@ -81,8 +81,10 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from build_evwatts_extract import inside_repository
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_DIR = os.path.join(REPO_ROOT, "7_circuit_instantiation", "data_ev_cars")
+INPUTS_DIR = os.path.join(REPO_ROOT, "7_circuit_instantiation", "data_ev_cars")
 STATES = ["NC", "TX"]
 CAR_TYPES = {1, 2, 3, 4}
 WEEKDAYS = {2, 3, 4, 5, 6}
@@ -188,13 +190,28 @@ def main():
     parser.add_argument("--day-type", choices=sorted(DAY_TYPES), default="weekday",
                         help="weekday (default): TRAVDAY 02 to 06; weekend: TRAVDAY 07 and 01, "
                              "written to <ST>_nhts2017_vehicle_days_weekend.csv")
-    day_type = parser.parse_args().day_type
+    parser.add_argument("--csv-dir", default=None,
+                        help="the folder of hhpub.csv, vehpub.csv and trippub.csv "
+                             "(default: nhts2017_csv_dir of configs/local.yaml)")
+    parser.add_argument("--out-dir", default=None,
+                        help="the output folder (default: nhts_extract_dir of configs/local.yaml)")
+    args = parser.parse_args()
+    day_type = args.day_type
     travdays, file_end, travday_text = DAY_TYPES[day_type]
-    with open(os.path.join(REPO_ROOT, "configs", "local.yaml"), encoding="utf-8") as f:
-        local = yaml.safe_load(f) or {}
-    src = local.get("nhts2017_csv_dir")
+    local = {}
+    if os.path.exists(os.path.join(REPO_ROOT, "configs", "local.yaml")):
+        with open(os.path.join(REPO_ROOT, "configs", "local.yaml"), encoding="utf-8") as f:
+            local = yaml.safe_load(f) or {}
+    src = args.csv_dir or local.get("nhts2017_csv_dir")
     if not src:
         print("[FAIL] nhts2017_csv_dir is not set in configs/local.yaml.")
+        sys.exit(1)
+    out_dir = args.out_dir or local.get("nhts_extract_dir")
+    if not out_dir:
+        print("[FAIL] nhts_extract_dir is not set in configs/local.yaml.")
+        sys.exit(1)
+    if inside_repository(out_dir):
+        print(f"[FAIL] The output folder {out_dir} is inside the repository; set a folder outside it.")
         sys.exit(1)
     paths = {n: os.path.join(src, n) for n in ("hhpub.csv", "vehpub.csv", "trippub.csv")}
     for p in paths.values():
@@ -212,14 +229,16 @@ def main():
             & pd.to_numeric(vh["TRAVDAY"], errors="coerce").isin(travdays)]
     vh = vh.merge(hh, on="HOUSEID", how="left")
     vh["WTHHFIN"] = pd.to_numeric(vh["WTHHFIN"])
-    with open(os.path.join(OUT_DIR, "ev_inputs.yaml"), encoding="utf-8") as f:
+    with open(os.path.join(INPUTS_DIR, "ev_inputs.yaml"), encoding="utf-8") as f:
         max_speed_mph = yaml.safe_load(f)["nhts_max_trip_speed_mph"]["typical"]
+    os.makedirs(out_dir, exist_ok=True)
     counts, work_counts, day_counts = {}, {}, {}
     for st in STATES:
         days = vehicle_days(vh[vh["HHSTATE"] == st][["HOUSEID", "VEHID", "TDAYDATE", "TRAVDAY", "WTHHFIN"]],
                             tr[tr["HOUSEID"].isin(set(vh.loc[vh["HHSTATE"] == st, "HOUSEID"]))],
                             max_speed_mph)
-        days.to_csv(os.path.join(OUT_DIR, f"{st}_nhts2017_vehicle_days{file_end}.csv"), index=False)
+        days.to_csv(os.path.join(out_dir, f"{st}_nhts2017_vehicle_days{file_end}.csv"), index=False,
+                    lineterminator="\n")
         travday = pd.to_numeric(days["TRAVDAY"], errors="coerce")
         day_counts[st] = {name: {c: int(((travday == code) & (days["day_class"] == c)).sum())
                                  for c in ("i", "ii", "iii", "iv")}
@@ -228,7 +247,7 @@ def main():
         work_counts[st] = {c: int(((days["day_class"] == c) & (days["n_work_pieces"] > 0)).sum())
                            for c in ("i", "ii", "iii", "iv")}
         print(f"[OK] {st}: {len(days):,} vehicle-days {counts[st]}, with a work stop {work_counts[st]}")
-    record_path = os.path.join(OUT_DIR, "nhts2017_extract.yaml")
+    record_path = os.path.join(out_dir, "nhts2017_extract.yaml")
     old_record = {}
     if os.path.exists(record_path):
         with open(record_path, encoding="utf-8") as f:

@@ -1089,13 +1089,24 @@ if ACTIVATE_EV and (N_u + N_c) > 0:
               f"share used {ev_share:.6f}")
     if EV_CARS in ("nhts_days", "session_rows"):
         ev_nhts_classes = ("i",) if EV_INPUTS["charging_share"] == "all" else ("i", "ii")
-        ev_nhts_pool = read_nhts_pool(os.path.join(ROOT, "data_ev_cars", NHTS_EXTRACT_FILE.format(state=ev_state)),
-                                      ev_months, ev_nhts_classes)
+        ev_nhts_dir = CFG["nhts_extract_dir"] if "nhts_extract_dir" in CFG else None
+        ev_nhts_file = NHTS_EXTRACT_FILE.format(state=ev_state)
+        if not ev_nhts_dir or not os.path.exists(os.path.join(ev_nhts_dir, ev_nhts_file)):
+            print(f"[FAIL] ev_cars {EV_CARS} needs nhts_extract_dir in configs/local.yaml, a folder "
+                  f"holding {ev_nhts_file} (prepare_data.py); got {ev_nhts_dir!r}.")
+            sys.exit(1)
+        ev_nhts_pool = read_nhts_pool(os.path.join(ev_nhts_dir, ev_nhts_file), ev_months, ev_nhts_classes)
         fail_empty_pool(ev_nhts_pool, "NHTS vehicle-days", ev_state, "weekday")
         print(f"EV cars -> NHTS pool: {len(ev_nhts_pool)} vehicle-days of {ev_state}, {ev_months_text}, "
               f"classes {', '.join(ev_nhts_classes)}")
     if EV_CARS == "session_rows":
-        ev_check_curve = process_vehicle_data(CURRENT_DIR,
+        ev_profiles_dir = CFG["ev_profiles_dir"] if "ev_profiles_dir" in CFG else None
+        ev_curve_file = f"{EV_INPUTS['check_curve_folder']}/{EV_INPUTS['check_curve_file']}"
+        if not ev_profiles_dir or not os.path.exists(os.path.join(ev_profiles_dir, ev_curve_file)):
+            print(f"[FAIL] ev_cars {EV_CARS} needs ev_profiles_dir in configs/local.yaml, a folder "
+                  f"holding {ev_curve_file} (prepare_data.py); got {ev_profiles_dir!r}.")
+            sys.exit(1)
+        ev_check_curve = process_vehicle_data(ev_profiles_dir,
                                               profile_folder=EV_INPUTS["check_curve_folder"],
                                               profile_file=EV_INPUTS["check_curve_file"])
     # Workplace charging (work_cars): the work share of each group's charging cars charges at
@@ -1189,11 +1200,11 @@ if ACTIVATE_EV and (N_u + N_c) > 0:
                   f"measured share of cars charging {ev_share_weekend_measured:.6f}, "
                   f"share used {ev_window_share['weekend']:.6f}")
         if EV_CARS == "nhts_days":
-            ev_nhts_weekend_path = os.path.join(ROOT, "data_ev_cars",
-                                                EV_INPUTS["weekend_files"]["nhts"].format(state=ev_state))
+            ev_nhts_weekend_file = EV_INPUTS["weekend_files"]["nhts"].format(state=ev_state)
+            ev_nhts_weekend_path = os.path.join(ev_nhts_dir, ev_nhts_weekend_file)
             if not os.path.exists(ev_nhts_weekend_path):
-                print(f"[FAIL] horizon_days {HORIZON_DAYS} needs {ev_nhts_weekend_path} "
-                      f"(build_nhts_extract.py --day-type weekend).")
+                print(f"[FAIL] horizon_days {HORIZON_DAYS} needs {ev_nhts_weekend_file} in nhts_extract_dir "
+                      f"{ev_nhts_dir!r} (prepare_data.py).")
                 sys.exit(1)
             ev_nhts_pool_weekend = read_nhts_pool(ev_nhts_weekend_path, ev_months, ev_nhts_classes)
             fail_empty_pool(ev_nhts_pool_weekend, "NHTS vehicle-days", ev_where, "weekend")
@@ -2183,10 +2194,13 @@ def window_ev_control():
                                    "forecast_kw": fc_first[name][i]})
         window_columns(pd.DataFrame(curve_rows)).to_csv(os.path.join(EVC_DIR, "ev_control_curves.csv"), index=False)
     else:  # offpeak_start
-        tariff_path = os.path.join(ROOT, "data_tariffs", f"{CFG['state']}_urdb_rate.json")
-        if not os.path.exists(tariff_path):
-            print(f"[FAIL] Tariff file not found: {tariff_path}. Run fetch_tou_rates.py first.")
+        tariffs_dir = CFG["tariffs_dir"] if "tariffs_dir" in CFG else None
+        tariff_file = f"{CFG['state']}_urdb_rate.json"
+        if not tariffs_dir or not os.path.exists(os.path.join(tariffs_dir, tariff_file)):
+            print(f"[FAIL] ev_control offpeak_start needs tariffs_dir in configs/local.yaml, a folder "
+                  f"holding {tariff_file} (prepare_data.py); got {tariffs_dir!r}.")
             sys.exit(1)
+        tariff_path = os.path.join(tariffs_dir, tariff_file)
         tariff = json.loads(read_text(tariff_path))
         cheap = []
         for d, date in enumerate(WINDOW_DATES):
@@ -2297,10 +2311,13 @@ if ACTIVATE_EV and N_c > 0 and EV_CONTROL != "uncontrolled":
                                    "controlled_ev_kw": ctl_kw[i], "forecast_error_kw": fc_error[name][i]})
         pd.DataFrame(curve_rows).to_csv(os.path.join(EVC_DIR, "ev_control_curves.csv"), index=False)
     else:  # offpeak_start
-        tariff_path = os.path.join(ROOT, "data_tariffs", f"{CFG['state']}_urdb_rate.json")
-        if not os.path.exists(tariff_path):
-            print(f"[FAIL] Tariff file not found: {tariff_path}. Run fetch_tou_rates.py first.")
+        tariffs_dir = CFG["tariffs_dir"] if "tariffs_dir" in CFG else None
+        tariff_file = f"{CFG['state']}_urdb_rate.json"
+        if not tariffs_dir or not os.path.exists(os.path.join(tariffs_dir, tariff_file)):
+            print(f"[FAIL] ev_control offpeak_start needs tariffs_dir in configs/local.yaml, a folder "
+                  f"holding {tariff_file} (prepare_data.py); got {tariffs_dir!r}.")
             sys.exit(1)
+        tariff_path = os.path.join(tariffs_dir, tariff_file)
         tariff = json.loads(read_text(tariff_path))
         month, _ = simulated_day(CIRCUIT_NAME, (ASSIGN.get("season") or "").lower())
         cheap_period, cheap = cheap_intervals(tariff["rate"], month)
