@@ -429,7 +429,7 @@ def test_phase7_scripts_read_the_three_folders():
     for key in NEW_VARIABLES:
         assert f'CFG["{key}"] if "{key}" in CFG else None' in deploy
         assert f"needs {key} in configs/local.yaml" in deploy
-    assert deploy.count("(prepare_data.py)") == 5
+    assert deploy.split('"""', 2)[2].count("(prepare_data.py)") == 5
     assert '"data_tariffs"' not in deploy and "fetch_tou_rates.py first" not in deploy
     assert 'os.path.join(ROOT, "data_ev_cars", NHTS_EXTRACT_FILE' not in deploy
     assert "process_vehicle_data(ev_profiles_dir," in deploy

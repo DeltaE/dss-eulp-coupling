@@ -2,18 +2,23 @@
 """
 build_nhts_extract.py
 ---------------------
-Maintainer step outside --all: the 2017 NHTS weekday vehicle-days of NC and TX that
+Step outside --all: the 2017 NHTS weekday vehicle-days of NC and TX that
 ev_cars: nhts_days draws from, and the windows of the controlled cars under
 ev_cars: session_rows (deployer_modules/ev_cars.py).
 
-Run once from the repository root:  python 7_circuit_instantiation/build_nhts_extract.py
+prepare_data.py runs it for both day types with --csv-dir and --out-dir and checks the
+extracts against configs/data_manifest.yaml. To run it by hand from the repository
+root:  python 7_circuit_instantiation/build_nhts_extract.py
 and once more with --day-type weekend for the Saturday and Sunday vehicle-days (the
 weekend days of a horizon of more than one day draw from them).
 
 Inputs
-- configs/local.yaml: nhts2017_csv_dir, the unpacked
+- --csv-dir, or nhts2017_csv_dir of configs/local.yaml: the unpacked
   https://nhts.ornl.gov/assets/2016/download/Csv.zip (hhpub.csv, vehpub.csv,
   trippub.csv). Codebook: https://nhts.ornl.gov/assets/codebook.pdf
+- --out-dir, or nhts_extract_dir of configs/local.yaml: the output folder, outside
+  the repository.
+- 7_circuit_instantiation/data_ev_cars/ev_inputs.yaml: nhts_max_trip_speed_mph.
 
 Rules
 1. Vehicle-days: vehpub.csv rows with HHSTATE NC or TX, VEHTYPE 01 to 04 (car, van,
@@ -53,24 +58,26 @@ Rules
    Parked minutes = e' - a' when e' >= a', else e' + 1440 - a', with x' = (x - 240) mod
    1440, as the home window of rule 4. Work pieces are computed for every class.
 
-Outputs (in 7_circuit_instantiation/data_ev_cars/)
-- <ST>_nhts2017_vehicle_days.csv for NC and TX, sorted by HOUSEID and VEHID, columns
+Outputs (in the output folder; no tracked file is written)
+- <ST>_nhts2017_vehicle_days.csv for NC and TX, with LF line ends on every platform,
+  sorted by HOUSEID and VEHID, columns
   HOUSEID, VEHID, TDAYDATE, TRAVDAY, WTHHFIN, day_class, arrival_min, departure_min,
   window_min, driver_miles, n_driver_trips, n_miles_missing, n_work_pieces (0 when
   none), work_min (the sum of parked minutes at work, empty when none), work_pieces
   (the pieces in day order as arrival:minutes joined by |, for example 480:240|780:290,
   arrival as a clock minute; empty when none).
-- nhts2017_extract.yaml: source URLs, build time UTC, filters, window rule, speed rule,
-  work rule, rows per state and class (i to iv), days with a work stop per state and
-  class.
+- nhts2017_extract.yaml, the build record: source URLs, build time UTC, filters,
+  window rule, speed rule, work rule, rows per state and class (i to iv), days with a
+  work stop per state and class.
 - With --day-type weekend: <ST>_nhts2017_vehicle_days_weekend.csv for NC and TX, with
   the same columns and rules (TRAVDAY is the day column: 07 Saturday, 01 Sunday), and
   the block weekend of nhts2017_extract.yaml: its files, build time UTC, the TRAVDAY
   filter, rows per state, day and class, and days with a work stop per state and class.
   The rest of the record is kept as it is; a weekday build keeps the weekend block.
 
-Stops (exit 1): nhts2017_csv_dir missing from configs/local.yaml, or an input file
-missing.
+Stops (exit 1): no --csv-dir and no nhts2017_csv_dir in configs/local.yaml, no
+--out-dir and no nhts_extract_dir, the output folder inside the repository, or an
+input file missing.
 """
 import argparse
 import os

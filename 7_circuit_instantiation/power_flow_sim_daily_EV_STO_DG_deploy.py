@@ -19,15 +19,19 @@ Inputs
   ev_loads_uncontrolled, ev_loads_controlled (or ev_loads, split in half when both are
   empty), pv.<segment>.hosts and storage.<segment>.hosts (segment residential or
   commercial), season.
-- <circuit>/data_ev/: two Team-Nando EV charging profiles; under ev_cars session_rows
-  the check curve of ev_inputs.yaml (pfs_ev_base_profiles).
+- Under ev_cars session_rows: PIPELINE_EV_PROFILES_DIR (ev_profiles_dir in
+  configs/local.yaml), the folder of the check curve of ev_inputs.yaml, a Team-Nando
+  EV charging profile (prepare_data.py, pfs_ev_base_profiles).
 - ev_cars, ev_home_window, ev_day and ev_work_share_case in pipeline_config.yaml: the
   source of the EV cars, whether controlled charging stays inside each car's plug-in
   window, the value set of ev_inputs.yaml (typical or stress) and the share of the
   charging cars that charge at a workplace (low, moderate or high of work_share).
-- <repo>/7_circuit_instantiation/data_ev_cars/ev_inputs.yaml (the ev_day values) and,
-  under nhts_days and session_rows, <STATE>_nhts2017_vehicle_days.csv there (its
-  work_pieces give the work cars of nhts_days their windows).
+- <repo>/7_circuit_instantiation/data_ev_cars/ev_inputs.yaml (the ev_day values).
+- Under ev_cars nhts_days and session_rows: PIPELINE_NHTS_EXTRACT_DIR
+  (nhts_extract_dir in configs/local.yaml), the folder of
+  <STATE>_nhts2017_vehicle_days.csv (prepare_data.py; its work_pieces give the work
+  cars of nhts_days their windows) and, under nhts_days with horizon_days above 1, of
+  <STATE>_nhts2017_vehicle_days_weekend.csv.
 - Under ev_cars evwatts_sessions and session_rows: PIPELINE_EVWATTS_EXTRACT_DIR
   (evwatts_extract_dir in configs/local.yaml), the folder of
   evwatts_residential_l2_weekday.csv (build_evwatts_extract.py) and, under
@@ -59,9 +63,9 @@ Inputs
   summaries.
 - ev_control and ev_valley_base in pipeline_config.yaml: the rule for controlled EVs
   and what the no-EV base solve of the valley rules holds.
-- Under ev_control offpeak_start: <repo>/7_circuit_instantiation/data_tariffs/
-  <STATE>_urdb_rate.json, the donor state's saved URDB time-of-use rate
-  (fetch_tou_rates.py).
+- Under ev_control offpeak_start: PIPELINE_TARIFFS_DIR (tariffs_dir in
+  configs/local.yaml), the folder of <STATE>_urdb_rate.json, the donor state's saved
+  URDB time-of-use rate (prepare_data.py).
 
 Steps
 1. Builds one car per EV host with ev_cars.py, uncontrolled hosts then controlled
@@ -338,16 +342,17 @@ Stops (exit 1 unless noted)
   false.
 - EV cars: ev.effective_seed missing; under months season, no season_months for the
   run's season; under evwatts_sessions and session_rows, evwatts_extract_dir unset or
-  without the extract file, or no census_division for the donor state; with a work
+  without the extract file, or no census_division for the donor state; under
+  nhts_days and session_rows, nhts_extract_dir unset or without the extract file;
+  under session_rows, ev_profiles_dir unset or without the check curve; with a work
   share above 0 and a commercial load, under evwatts_sessions the office extract
   missing from evwatts_extract_dir, under nhts_days no class (i) vehicle-day with a
   work stop in the pool.
 - EV base solve: no yearly solve line or no Monitor m2 in Master.dss, no convergence,
   or a monitor without 96 steps.
-- offpeak_start: the tariff file missing; without a window, a car's energy longer
+- offpeak_start: tariffs_dir unset or without the tariff file; without a window, a car's energy longer
   than the day at its power (ValueError).
-- Uncaught exception: for example the check curve in data_ev/ missing under
-  session_rows (FileNotFoundError).
+- Uncaught exception: any Python error that the stops above do not catch.
 - Solution.Converged is not True after Compile, or the circuit was not compiled.
 - exit 0 otherwise.
 """

@@ -5,8 +5,9 @@ Description:
     Check curve of ev_cars session_rows for the Phase 7 deploy script.
 
     Returns the 96 fifteen-minute means of one EV charging profile in
-    <circuit>/data_ev/without_daily_plug_in_factor/, the check curve named in
-    data_ev_cars/ev_inputs.yaml. Each profile file has 1,440 one-minute values
+    <ev_profiles_dir>/without_daily_plug_in_factor/, the check curve named in
+    data_ev_cars/ev_inputs.yaml; ev_profiles_dir of configs/local.yaml is the folder
+    prepare_data.py downloads the profiles to. Each profile file has 1,440 one-minute values
     (an unnamed index column and one value column). The files are Team-Nando
     EV-Demand-Profiles; the source is in ev_inputs.yaml.
 
@@ -28,12 +29,13 @@ import pandas as pd
 def process_vehicle_data(profiles_dir, profile_folder, profile_file):
     """
     Return the EV curve: the 96 fifteen-minute means of profile_file in
-    profile_folder under CURRENT_DIR. Each mean is sum(values[i:i+15]) / 15
+    profile_folder under profiles_dir. Each mean is sum(values[i:i+15]) / 15
     for i = 0, 15, ..., 1425, over the file's value column.
 
     Parameters:
-    - CURRENT_DIR (str): the folder that holds data_ev/ (the circuit folder).
-    - profile_folder, profile_file (str): the folder (relative to CURRENT_DIR)
+    - profiles_dir (str): the folder that holds profile_folder (ev_profiles_dir of
+      configs/local.yaml).
+    - profile_folder, profile_file (str): the folder (relative to profiles_dir)
       and file of the curve; ev_cars session_rows passes the check curve of
       ev_inputs.yaml.
 
@@ -41,7 +43,8 @@ def process_vehicle_data(profiles_dir, profile_folder, profile_file):
     - list_vals_use_ev_15 (list): the 96 means.
 
     Stops:
-    - FileNotFoundError if data_ev/ or the profile file is missing.
+    - FileNotFoundError if the profile file is missing; the deploy checks for the
+      file first and prints [FAIL].
     """
     list_vals_use_ev_15 = []
 

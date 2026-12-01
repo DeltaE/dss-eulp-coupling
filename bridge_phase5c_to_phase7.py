@@ -13,8 +13,7 @@ What this script does:
      byte for byte to <workspace>/7_circuit_instantiation/mixes<ext>, keeping its extension,
      after removing any other mixes.yaml, mixes.yml or mixes.json in that folder.
      Exits 1 if that file is missing.
-  3. Checks for data_ev/ and warns if missing (cannot auto-generate).
-  4. Prints a pre-flight summary.
+  3. Prints a pre-flight summary.
 
 Safe to run multiple times: it overwrites the profhp copies and the workspace mixes copy.
 """

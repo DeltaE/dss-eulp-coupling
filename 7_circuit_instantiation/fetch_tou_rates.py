@@ -16,6 +16,10 @@ Inputs
   the query and the utility whose rates are kept.
 - configs/local.yaml, openei_api_key_file: a text file that holds the API key. The key
   is never printed, logged or written; messages show the request with api_key=REMOVED.
+- configs/local.yaml, tariffs_dir: the folder the rate files are written to, outside
+  the repository. prepare_data.py fills the same folder with the rates that
+  configs/data_manifest.yaml pins by their labels, and stops on a rate file whose
+  rate record differs from the manifest.
 
 Steps, per state
 1. GET https://api.openei.org/utility_rates with version=7, format=json, detail=full,
@@ -30,13 +34,14 @@ Steps, per state
    marked not current. With no candidate, no file is written for that state.
 
 Outputs
-- 7_circuit_instantiation/data_tariffs/<STATE>_urdb_rate.json (indent 1, sorted keys):
+- <tariffs_dir>/<STATE>_urdb_rate.json (indent 1, sorted keys):
   source_url (the rate's uri), api_request, fetched_utc, query, current, candidates
   (label, utility, name, startdate, enddate, current, n_periods) and rate (the chosen
   record as returned).
 
 Stops (exit 1)
-- configs/local.yaml or openei_api_key_file missing; the key file missing or empty.
+- configs/local.yaml, openei_api_key_file or tariffs_dir missing; the key file missing
+  or empty.
 - A state not in rate_queries.yaml.
 - A request fails or does not return a JSON object with an items list.
 """
