@@ -106,6 +106,8 @@ Each run writes its workspace to `<runs_root>/<case>/<season>/workspace/`. `--al
 
 Verified on 2026-11-24. A fresh clone at `927aa92` reproduced all eight case-seasons on Windows, with Python 3.11.7 and OpenDSS 9.8.0.1 through the COM interface, against a second fresh clone at the same commit. The comparison covered 357,756 output files. All matched byte for byte, apart from three classes left out because they record the run and not its results. The 16 `run_log.txt` files record the start time, the paths of the run and the time each step took. The eight `resolved_case.yaml` files record the start time. The 48 copies of `power_flow_sim_daily_EV_STO_DG_deploy.py` in the circuit folders record the path of their clone in the line `ROOT`.
 
+Verified again on 2026-12-02: a fresh clone at `a5ace35`, with the third-party input files outside the repository and none of their folders set, reproduced the eight case-seasons against the run tree of the record above; of the 357,660 files compared, 357,588 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`, while the 96 copies of the two `data_ev/` files in the circuit folders of the earlier tree have no counterpart, because Phase 7b no longer makes them.
+
 ## Run Sequence
 
 `run_case.py` runs every phase with the `PIPELINE_*` variables set. To run one phase by hand, run it through `run_case.py` from the repository root. `--phase <id>` runs that phase in the existing workspace:
