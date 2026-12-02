@@ -74,6 +74,9 @@ that holds `Metadata_<ST>_Residential/` and `Metadata_<ST>_Commercial/`. Both
 must exist. `runs_root` is where each case-season writes its workspace.
 `evwatts_extract_dir` is the EV WATTS extract that the default
 `ev_cars: evwatts_sessions` reads (README, "Prerequisites for a cold clone").
+`nhts_extract_dir`, `ev_profiles_dir` and `tariffs_dir` are needed only for
+`ev_cars: session_rows`, `ev_cars: nhts_days` and `ev_control: offpeak_start`;
+`prepare_data.py` fills them (README, "Prerequisites for a cold clone").
 
 ```bash
 cp configs/local.yaml.example configs/local.yaml
@@ -84,6 +87,9 @@ smart_ds_base: "/local-scratch/<you>/smartds"
 eulp_metadata_root: "/local-scratch/<you>/eulp_metadata"
 runs_root: "/local-scratch/<you>/runs"
 evwatts_extract_dir: "/local-scratch/<you>/evwatts_extract"
+nhts_extract_dir: "/local-scratch/<you>/third_party/nhts_extract"
+ev_profiles_dir: "/local-scratch/<you>/third_party/ev_profiles"
+tariffs_dir: "/local-scratch/<you>/third_party/tariffs"
 ```
 
 ## 4. Getting the data onto this machine
