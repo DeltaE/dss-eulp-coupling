@@ -1,0 +1,96 @@
+# Third-party input files that the repository does not hold. prepare_data.py downloads
+# them into the folders that configs/local.yaml names and checks each one against this
+# file. Sources and terms are described in docs/data_sources.md.
+#
+# Per file: key (the configs/local.yaml key of its folder), file (the name relative to
+# that folder), the source URL with its commit or label, bytes, sha256 (the SHA-256 of
+# the file) and terms (the terms of use found on the source's own pages).
+#
+# rate_record_sha256 of a tariff is the SHA-256 of
+# json.dumps(rate, sort_keys=True, ensure_ascii=False, separators=(",", ":")) encoded as
+# UTF-8, where rate is the rate record of the file. prepare_data.py checks a tariff by
+# this value, because a file fetched again holds the same rate record under a new fetch
+# time. sha256 of a tariff is the hash of the file as it was fetched on 2026-11-08.
+
+# 2017 National Household Travel Survey. The four extracts are built from the archive by
+# 7_circuit_instantiation/build_nhts_extract.py (line ends LF).
+nhts:
+  archive:
+    file: Csv.zip
+    url: https://nhts.ornl.gov/assets/2016/download/Csv.zip
+    members: [hhpub.csv, vehpub.csv, trippub.csv]
+    bytes: 83726358
+    sha256: 4f1917d9470fbf351c325ee9fe7d4cdbf71715775d0e0c974ca57861b4d8704d
+    terms: &nhts_terms "The NHTS pages state no licence. NHTS asks users to acknowledge the source with a citation (https://nhts.ornl.gov/downloads). The repository does not redistribute the files."
+  files:
+    - key: nhts_extract_dir
+      file: NC_nhts2017_vehicle_days.csv
+      url: https://nhts.ornl.gov/assets/2016/download/Csv.zip
+      day_type: weekday
+      bytes: 987881
+      sha256: a8542609b94f725c7c4ba9ae601b0b674940372055c7ae84618c429bac4fbbf3
+      terms: *nhts_terms
+    - key: nhts_extract_dir
+      file: NC_nhts2017_vehicle_days_weekend.csv
+      url: https://nhts.ornl.gov/assets/2016/download/Csv.zip
+      day_type: weekend
+      bytes: 169717
+      sha256: 64784da8c1194bc5c1b6559adba48bc279596a5fb536e39e4293f4adeb703c55
+      terms: *nhts_terms
+    - key: nhts_extract_dir
+      file: TX_nhts2017_vehicle_days.csv
+      url: https://nhts.ornl.gov/assets/2016/download/Csv.zip
+      day_type: weekday
+      bytes: 2676017
+      sha256: 239a6f2ca1b4d54279c18314b2da79e005415ec84683f9c39de5daebb833f182
+      terms: *nhts_terms
+    - key: nhts_extract_dir
+      file: TX_nhts2017_vehicle_days_weekend.csv
+      url: https://nhts.ornl.gov/assets/2016/download/Csv.zip
+      day_type: weekend
+      bytes: 452451
+      sha256: 9c2b535a7278f96883cc6ae2bcec4149d7b002a48077cf85db54c6d9509dcd07
+      terms: *nhts_terms
+
+# Team-Nando EV-Demand-Profiles, pinned to one commit.
+ev_profiles:
+  files:
+    - key: ev_profiles_dir
+      file: "without_daily_plug_in_factor/Weekday - Level 2 - Diversified (Median) of 100 EVs.csv"
+      url: "https://raw.githubusercontent.com/Team-Nando/EV-Demand-Profiles/348e1413753ed21c10535706ed8fc3cb5bab0ec9/Diversified%20EV%20Profiles/without%20Daily%20Plug-in%20Factor/csv%20files%20(spreadsheet)/Weekday%20-%20Level%202%20-%20Diversified%20(Median)%20of%20100%20EVs.csv"
+      commit: 348e1413753ed21c10535706ed8fc3cb5bab0ec9
+      bytes: 26751
+      sha256: 5011e7651ff78ddb25869537443e01dc9be7a42622c37a32d22293e541d1f419
+      terms: &nando_terms "The source repository holds no licence file at this commit. Its README says the profiles can be used by distribution companies, consultancies, researchers, students or any other interested party. The repository does not redistribute the files."
+    - key: ev_profiles_dir
+      file: "without_daily_plug_in_factor/Weekday - Level 2 - Diversified (75th percentile) of 100 EVs.csv"
+      url: "https://raw.githubusercontent.com/Team-Nando/EV-Demand-Profiles/348e1413753ed21c10535706ed8fc3cb5bab0ec9/Diversified%20EV%20Profiles/without%20Daily%20Plug-in%20Factor/csv%20files%20(spreadsheet)/Weekday%20-%20Level%202%20-%20Diversified%20(75th%20percentile)%20of%20100%20EVs.csv"
+      commit: 348e1413753ed21c10535706ed8fc3cb5bab0ec9
+      bytes: 27306
+      sha256: ab96298aa0a37b06758f737e3cd1aef977429ee3f29673d94bf1ea644dc5f6ff
+      terms: *nando_terms
+
+# OpenEI U.S. Utility Rate Database (URDB), API version 7, one rate per donor state,
+# fetched by its label with detail=full and getpage=<label>.
+tariffs:
+  api_url: https://api.openei.org/utility_rates
+  api_documentation: https://openei.org/services/doc/rest/util_rates/?version=7
+  files:
+    - key: tariffs_dir
+      file: NC_urdb_rate.json
+      state: NC
+      label: 6998c33ad3c1f5b8140d5ab2
+      source_url: https://apps.openei.org/IURDB/rate/view/6998c33ad3c1f5b8140d5ab2
+      bytes: 16387
+      sha256: 3b103052c67597f7b97f92c1658fc3ab084311db4411f5010f309c0d0e194d1f
+      rate_record_sha256: e40c7259f562f484e8e94ab4955789f9977dc7838db327fa1bd343423b80d9cc
+      terms: &urdb_terms "OpenEI states that content is available under Creative Commons Zero unless otherwise noted (https://openei.org/wiki/Utility_Rate_Database). The repository does not redistribute the files."
+    - key: tariffs_dir
+      file: TX_urdb_rate.json
+      state: TX
+      label: 68b7ac90f9265971c2050c50
+      source_url: https://apps.openei.org/IURDB/rate/view/68b7ac90f9265971c2050c50
+      bytes: 10597
+      sha256: 5220c1cc993702bbf56154ac8240209b28d5aadd87497108d93d9d4f31c055aa
+      rate_record_sha256: cb1e5e068453c645175125774d7b7af0da1ad9eada22bdf8474da78d56299537
+      terms: *urdb_terms

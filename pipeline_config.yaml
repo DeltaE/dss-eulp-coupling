@@ -391,7 +391,8 @@ voltage_band:
 # valley_fill_transformer: each controlled car fills the valleys of its own service
 # transformer's load (the feeder-head load when the car has no service transformer).
 # offpeak_start: each controlled car starts around the cheap period of the donor
-# state's saved time-of-use rate (7_circuit_instantiation/data_tariffs/).
+# state's saved time-of-use rate (needs tariffs_dir in configs/local.yaml, filled by
+# prepare_data.py).
 # water_fill_feeder: each controlled car's power varies up to its limit inside its
 # window, filling the valleys of the feeder-head load toward one level.
 # The valley rules place controlled cars in order of plug-in time on a forecast of the
@@ -418,12 +419,14 @@ ev_valley_day: own_day
 # Where each EV car of the Phase 7 deploy comes from (deployer_modules/ev_cars.py).
 # evwatts_sessions: each car draws one measured weekday home Level 2 session from EV
 # WATTS (needs evwatts_extract_dir in configs/local.yaml).
-# nhts_days: each car draws one weighted 2017 NHTS weekday vehicle-day of the donor state.
+# nhts_days: each car draws one weighted 2017 NHTS weekday vehicle-day of the donor state
+# (needs nhts_extract_dir in configs/local.yaml, filled by prepare_data.py).
 # session_rows: the repaired 2024 generator on the Team-Nando check curve (needs the
-# EV WATTS extract for the share of cars charging).
+# EV WATTS extract for the share of cars charging, and nhts_extract_dir and
+# ev_profiles_dir in configs/local.yaml, filled by prepare_data.py).
 # With horizon_days above 1 each car keeps that session or vehicle-day on every weekday
 # of the window and draws one more for its weekend days (the weekend extracts of
-# build_evwatts_extract.py and build_nhts_extract.py --day-type weekend; session_rows
+# build_evwatts_extract.py --day-type weekend and of prepare_data.py; session_rows
 # has one curve and uses it on every day).
 # Main runs use the default, evwatts_sessions.
 ev_cars: evwatts_sessions

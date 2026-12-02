@@ -2,18 +2,23 @@
 """
 build_nhts_extract.py
 ---------------------
-Maintainer step outside --all: the 2017 NHTS weekday vehicle-days of NC and TX that
+Step outside --all: the 2017 NHTS weekday vehicle-days of NC and TX that
 ev_cars: nhts_days draws from, and the windows of the controlled cars under
 ev_cars: session_rows (deployer_modules/ev_cars.py).
 
-Run once from the repository root:  python 7_circuit_instantiation/build_nhts_extract.py
+prepare_data.py runs it for both day types with --csv-dir and --out-dir and checks the
+extracts against configs/data_manifest.yaml. To run it by hand from the repository
+root:  python 7_circuit_instantiation/build_nhts_extract.py
 and once more with --day-type weekend for the Saturday and Sunday vehicle-days (the
 weekend days of a horizon of more than one day draw from them).
 
 Inputs
-- configs/local.yaml: nhts2017_csv_dir, the unpacked
+- --csv-dir, or nhts2017_csv_dir of configs/local.yaml: the unpacked
   https://nhts.ornl.gov/assets/2016/download/Csv.zip (hhpub.csv, vehpub.csv,
   trippub.csv). Codebook: https://nhts.ornl.gov/assets/codebook.pdf
+- --out-dir, or nhts_extract_dir of configs/local.yaml: the output folder, outside
+  the repository.
+- 7_circuit_instantiation/data_ev_cars/ev_inputs.yaml: nhts_max_trip_speed_mph.
 
 Rules
 1. Vehicle-days: vehpub.csv rows with HHSTATE NC or TX, VEHTYPE 01 to 04 (car, van,
@@ -53,24 +58,26 @@ Rules
    Parked minutes = e' - a' when e' >= a', else e' + 1440 - a', with x' = (x - 240) mod
    1440, as the home window of rule 4. Work pieces are computed for every class.
 
-Outputs (in 7_circuit_instantiation/data_ev_cars/)
-- <ST>_nhts2017_vehicle_days.csv for NC and TX, sorted by HOUSEID and VEHID, columns
+Outputs (in the output folder; no tracked file is written)
+- <ST>_nhts2017_vehicle_days.csv for NC and TX, with LF line ends on every platform,
+  sorted by HOUSEID and VEHID, columns
   HOUSEID, VEHID, TDAYDATE, TRAVDAY, WTHHFIN, day_class, arrival_min, departure_min,
   window_min, driver_miles, n_driver_trips, n_miles_missing, n_work_pieces (0 when
   none), work_min (the sum of parked minutes at work, empty when none), work_pieces
   (the pieces in day order as arrival:minutes joined by |, for example 480:240|780:290,
   arrival as a clock minute; empty when none).
-- nhts2017_extract.yaml: source URLs, build time UTC, filters, window rule, speed rule,
-  work rule, rows per state and class (i to iv), days with a work stop per state and
-  class.
+- nhts2017_extract.yaml, the build record: source URLs, build time UTC, filters,
+  window rule, speed rule, work rule, rows per state and class (i to iv), days with a
+  work stop per state and class.
 - With --day-type weekend: <ST>_nhts2017_vehicle_days_weekend.csv for NC and TX, with
   the same columns and rules (TRAVDAY is the day column: 07 Saturday, 01 Sunday), and
   the block weekend of nhts2017_extract.yaml: its files, build time UTC, the TRAVDAY
   filter, rows per state, day and class, and days with a work stop per state and class.
   The rest of the record is kept as it is; a weekday build keeps the weekend block.
 
-Stops (exit 1): nhts2017_csv_dir missing from configs/local.yaml, or an input file
-missing.
+Stops (exit 1): no --csv-dir and no nhts2017_csv_dir in configs/local.yaml, no
+--out-dir and no nhts_extract_dir, the output folder inside the repository, or an
+input file missing.
 """
 import argparse
 import os
@@ -81,8 +88,10 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from build_evwatts_extract import inside_repository
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_DIR = os.path.join(REPO_ROOT, "7_circuit_instantiation", "data_ev_cars")
+INPUTS_DIR = os.path.join(REPO_ROOT, "7_circuit_instantiation", "data_ev_cars")
 STATES = ["NC", "TX"]
 CAR_TYPES = {1, 2, 3, 4}
 WEEKDAYS = {2, 3, 4, 5, 6}
@@ -188,13 +197,28 @@ def main():
     parser.add_argument("--day-type", choices=sorted(DAY_TYPES), default="weekday",
                         help="weekday (default): TRAVDAY 02 to 06; weekend: TRAVDAY 07 and 01, "
                              "written to <ST>_nhts2017_vehicle_days_weekend.csv")
-    day_type = parser.parse_args().day_type
+    parser.add_argument("--csv-dir", default=None,
+                        help="the folder of hhpub.csv, vehpub.csv and trippub.csv "
+                             "(default: nhts2017_csv_dir of configs/local.yaml)")
+    parser.add_argument("--out-dir", default=None,
+                        help="the output folder (default: nhts_extract_dir of configs/local.yaml)")
+    args = parser.parse_args()
+    day_type = args.day_type
     travdays, file_end, travday_text = DAY_TYPES[day_type]
-    with open(os.path.join(REPO_ROOT, "configs", "local.yaml"), encoding="utf-8") as f:
-        local = yaml.safe_load(f) or {}
-    src = local.get("nhts2017_csv_dir")
+    local = {}
+    if os.path.exists(os.path.join(REPO_ROOT, "configs", "local.yaml")):
+        with open(os.path.join(REPO_ROOT, "configs", "local.yaml"), encoding="utf-8") as f:
+            local = yaml.safe_load(f) or {}
+    src = args.csv_dir or local.get("nhts2017_csv_dir")
     if not src:
         print("[FAIL] nhts2017_csv_dir is not set in configs/local.yaml.")
+        sys.exit(1)
+    out_dir = args.out_dir or local.get("nhts_extract_dir")
+    if not out_dir:
+        print("[FAIL] nhts_extract_dir is not set in configs/local.yaml.")
+        sys.exit(1)
+    if inside_repository(out_dir):
+        print(f"[FAIL] The output folder {out_dir} is inside the repository; set a folder outside it.")
         sys.exit(1)
     paths = {n: os.path.join(src, n) for n in ("hhpub.csv", "vehpub.csv", "trippub.csv")}
     for p in paths.values():
@@ -212,14 +236,16 @@ def main():
             & pd.to_numeric(vh["TRAVDAY"], errors="coerce").isin(travdays)]
     vh = vh.merge(hh, on="HOUSEID", how="left")
     vh["WTHHFIN"] = pd.to_numeric(vh["WTHHFIN"])
-    with open(os.path.join(OUT_DIR, "ev_inputs.yaml"), encoding="utf-8") as f:
+    with open(os.path.join(INPUTS_DIR, "ev_inputs.yaml"), encoding="utf-8") as f:
         max_speed_mph = yaml.safe_load(f)["nhts_max_trip_speed_mph"]["typical"]
+    os.makedirs(out_dir, exist_ok=True)
     counts, work_counts, day_counts = {}, {}, {}
     for st in STATES:
         days = vehicle_days(vh[vh["HHSTATE"] == st][["HOUSEID", "VEHID", "TDAYDATE", "TRAVDAY", "WTHHFIN"]],
                             tr[tr["HOUSEID"].isin(set(vh.loc[vh["HHSTATE"] == st, "HOUSEID"]))],
                             max_speed_mph)
-        days.to_csv(os.path.join(OUT_DIR, f"{st}_nhts2017_vehicle_days{file_end}.csv"), index=False)
+        days.to_csv(os.path.join(out_dir, f"{st}_nhts2017_vehicle_days{file_end}.csv"), index=False,
+                    lineterminator="\n")
         travday = pd.to_numeric(days["TRAVDAY"], errors="coerce")
         day_counts[st] = {name: {c: int(((travday == code) & (days["day_class"] == c)).sum())
                                  for c in ("i", "ii", "iii", "iv")}
@@ -228,7 +254,7 @@ def main():
         work_counts[st] = {c: int(((days["day_class"] == c) & (days["n_work_pieces"] > 0)).sum())
                            for c in ("i", "ii", "iii", "iv")}
         print(f"[OK] {st}: {len(days):,} vehicle-days {counts[st]}, with a work stop {work_counts[st]}")
-    record_path = os.path.join(OUT_DIR, "nhts2017_extract.yaml")
+    record_path = os.path.join(out_dir, "nhts2017_extract.yaml")
     old_record = {}
     if os.path.exists(record_path):
         with open(record_path, encoding="utf-8") as f:

@@ -207,6 +207,12 @@ def build_env(resolved: dict, season: str) -> dict:
     env["PIPELINE_PV_PROFILE_FILE"] = resolved["pv_profile_file"]  # donor pv_profile, Phase 7c
     if resolved["local"].get("evwatts_extract_dir"):  # EV WATTS extract, Phase 7 deploy (ev_cars)
         env["PIPELINE_EVWATTS_EXTRACT_DIR"] = Path(resolved["local"]["evwatts_extract_dir"]).as_posix()
+    # The folders prepare_data.py fills, Phase 7 deploy (nhts_days, session_rows, offpeak_start)
+    for key, name in (("nhts_extract_dir", "PIPELINE_NHTS_EXTRACT_DIR"),
+                      ("ev_profiles_dir", "PIPELINE_EV_PROFILES_DIR"),
+                      ("tariffs_dir", "PIPELINE_TARIFFS_DIR")):
+        if resolved["local"].get(key):
+            env[name] = Path(resolved["local"][key]).as_posix()
     # --settings folder; pipeline_utils.load_config merges its pipeline_config.yaml. A value
     # inherited from the caller's environment is dropped when --settings is not given.
     env.pop(SETTINGS_ENV, None)

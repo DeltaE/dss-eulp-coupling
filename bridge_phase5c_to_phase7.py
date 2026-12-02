@@ -13,8 +13,7 @@ What this script does:
      byte for byte to <workspace>/7_circuit_instantiation/mixes<ext>, keeping its extension,
      after removing any other mixes.yaml, mixes.yml or mixes.json in that folder.
      Exits 1 if that file is missing.
-  3. Checks for data_ev/ and warns if missing (cannot auto-generate).
-  4. Prints a pre-flight summary.
+  3. Prints a pre-flight summary.
 
 Safe to run multiple times: it overwrites the profhp copies and the workspace mixes copy.
 """
@@ -195,34 +194,8 @@ try:
 except Exception:
     print("    (could not read feeder_registry.json for preview)")
 
-# ── STEP 3: CHECK data_ev ──────────────────────────────────────────
-header("STEP 3: Check data_ev (EV base profiles)")
-
-data_ev_target = PHASE7_DIR / "data_ev"
-if data_ev_target.is_dir():
-    n_items = sum(1 for _ in data_ev_target.rglob("*") if _.is_file())
-    print(f"  ✅ data_ev/ exists at {data_ev_target} ({n_items} files)")
-else:
-    print(f"  ❌ data_ev/ NOT FOUND at {data_ev_target}")
-    print()
-    print("  This directory contains the state-independent Team-Nando EV charging profiles (check curves).")
-    print("  You need to copy it from Machine 1 or Machine 2 (from NC runs).")
-    print()
-    print("  EXPECTED STRUCTURE:")
-    print("    7_circuit_instantiation/data_ev/")
-    print("      without_daily_plug_in_factor/")
-    print("        *.csv  (EV charging profile CSVs)")
-    print()
-    print("  WORKAROUND (if you can't locate them right now):")
-    print("    Edit ACTIVATE_EV in power_flow_sim_daily_EV_STO_DG_deploy.py:")
-    print("    Change: ACTIVATE_EV = True")
-    print("    To:     ACTIVATE_EV = False")
-    print("    This skips EV generation. Everything else runs normally.")
-    print("    You can re-enable once you bring the files over.")
-    print()
-
-# ── STEP 4: PRE-FLIGHT SUMMARY ─────────────────────────────────────
-header("STEP 4: Pre-flight summary")
+# STEP 3: PRE-FLIGHT SUMMARY
+header("STEP 3: Pre-flight summary")
 
 checks = {
     f"profhp bridge ({SCENARIO_MAP['']})":              (Path(resolve_day_path("7_circuit_instantiation", SCENARIO_MAP[""])) / "daily_csvs").is_dir(),
@@ -231,7 +204,6 @@ checks = {
     "mixes file":                     MIXES_PATH.is_file(),
     "feeder_registry.json":           REGISTRY_PATH.is_file(),
     "pipeline_config.yaml":           (REPO_ROOT / "pipeline_config.yaml").is_file(),
-    "data_ev/":                        data_ev_target.is_dir(),
     "SMART-DS root":                   Path(os.environ.get("PIPELINE_SMART_DS_ROOT", "")).is_dir(),
 }
 
@@ -246,8 +218,6 @@ if all_ok:
     print("\n  🎉 ALL CHECKS PASS - ready to run Phase 7!")
 else:
     print("\n  ⚠️  Some checks failed - resolve before running Phase 7")
-    if not data_ev_target.is_dir():
-        print("    → data_ev: copy from another machine OR set ACTIVATE_EV=False")
 
 print(f"\n{SEP}")
 print(f"  Preparation complete: {datetime.now().isoformat()}")

@@ -16,6 +16,10 @@ Inputs
   the query and the utility whose rates are kept.
 - configs/local.yaml, openei_api_key_file: a text file that holds the API key. The key
   is never printed, logged or written; messages show the request with api_key=REMOVED.
+- configs/local.yaml, tariffs_dir: the folder the rate files are written to, outside
+  the repository. prepare_data.py fills the same folder with the rates that
+  configs/data_manifest.yaml pins by their labels, and stops on a rate file whose
+  rate record differs from the manifest.
 
 Steps, per state
 1. GET https://api.openei.org/utility_rates with version=7, format=json, detail=full,
@@ -30,13 +34,14 @@ Steps, per state
    marked not current. With no candidate, no file is written for that state.
 
 Outputs
-- 7_circuit_instantiation/data_tariffs/<STATE>_urdb_rate.json (indent 1, sorted keys):
+- <tariffs_dir>/<STATE>_urdb_rate.json (indent 1, sorted keys):
   source_url (the rate's uri), api_request, fetched_utc, query, current, candidates
   (label, utility, name, startdate, enddate, current, n_periods) and rate (the chosen
   record as returned).
 
 Stops (exit 1)
-- configs/local.yaml or openei_api_key_file missing; the key file missing or empty.
+- configs/local.yaml, openei_api_key_file or tariffs_dir missing; the key file missing
+  or empty.
 - A state not in rate_queries.yaml.
 - A request fails or does not return a JSON object with an items list.
 """
@@ -73,6 +78,16 @@ def read_api_key():
     if not key:
         sys.exit(f"The OpenEI key file is empty: {key_file}")
     return key
+
+
+def read_tariffs_dir():
+    """tariffs_dir of configs/local.yaml, the folder the rate files are written to."""
+    with open(os.path.join(REPO_ROOT, "configs", "local.yaml"), encoding="utf-8") as f:
+        local = yaml.safe_load(f) or {}
+    tariffs_dir = local.get("tariffs_dir")
+    if not tariffs_dir:
+        sys.exit("configs/local.yaml does not set tariffs_dir.")
+    return tariffs_dir
 
 
 def request_url(query, offset, key):
@@ -158,6 +173,8 @@ def main():
         if st not in queries:
             sys.exit(f"State {st} is not in rate_queries.yaml.")
     key = read_api_key()
+    out_dir = read_tariffs_dir()
+    os.makedirs(out_dir, exist_ok=True)
     now = datetime.now(timezone.utc)
     now_ts = now.timestamp()
     for st in states:
@@ -170,7 +187,7 @@ def main():
         out = {"source_url": rate.get("uri"), "api_request": shown,
                "fetched_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "query": queries[st],
                "current": current, "candidates": listing, "rate": rate}
-        out_path = os.path.join(TARIFF_DIR, f"{st}_urdb_rate.json")
+        out_path = os.path.join(out_dir, f"{st}_urdb_rate.json")
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1, sort_keys=True)
             f.write("\n")

@@ -11,6 +11,7 @@ install
 LINUX_SETUP
 workflow
 outputs
+data_sources
 examples
 troubleshooting
 glossary
