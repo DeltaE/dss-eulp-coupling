@@ -703,6 +703,7 @@ Per circuit folder, in `ModifiedCircuitData/`: `network_growth_rounds.csv` (one 
 - NHTS vehicle-days that drive but neither end nor start at home are left out of the draw, and so are vehicle-days with a driver trip faster than 85 mph, taken as recording errors.
 - At `horizon_days: 1` a plug-in window that runs past midnight wraps onto the first intervals of the same day. With `horizon_days` above 1 it runs on to the next day; only the part after the window's last midnight is left out, and its energy is reported as owed.
 - The check curves that `prepare_data.py` downloads, used by `session_rows`, are UK home charging from the Electric Nation trial, processed by the University of Melbourne for an Australian project (Team-Nando EV-Demand-Profiles).
+- The sources that `prepare_data.py` downloads can change or disappear: the NHTS `Csv.zip` carries no version name, and OpenEI can edit a URDB rate under its label. `prepare_data.py` then stops, on the hash check for a changed source or on the failed download for a missing one, and `ev_cars: session_rows`, `ev_cars: nhts_days` and `ev_control: offpeak_start` run only from a copy of the original source in `third_party_sources_dir`, so keep one there.
 - An EV WATTS Level 2 car charges at its session's mean power, which can differ from 7.2 kW.
 - Under `per_circuit`, a case-season takes about twice as long and needs more disk than under `per_group`.
 - The source monitor m1 reads the source voltage setpoint. Load voltages come from the per-load record (`load_voltages.parquet`, see `docs/outputs.md`).
