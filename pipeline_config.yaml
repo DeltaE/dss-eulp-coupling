@@ -450,6 +450,25 @@ solve_check:
   # step finish. It also changes the path of the solve, so other steps can become slow.
   max_iterations:
 
+# What the Fuse, Recloser and Relay objects of a circuit do in the solves of the Phase 7
+# deploy: operate | hold.
+# operate (the default): the devices act as the SMART-DS files define them. A device
+# that opens leaves the loads behind it without supply for the rest of the solve, and
+# their demand is missing from every table. The deploy prints one [WARN] line per device
+# that operated, with the step and the count of loads under 0.01 per unit after the last
+# step.
+# hold: before the Solve line of every Master.dss the deploy solves, one line per class
+# the circuit holds disables every object of that class (BatchEdit <Class>..*
+# enabled=no). A disabled element is removed from the circuit solution,
+# https://opendss.epri.com/Enabled.html , so no device operates and every load stays
+# supplied. The lines stay in the kept Master.dss.
+# ASSUMPTION: hold is for a planning solve, which sizes the network for the whole load;
+# it shows no fault and no protection coordination. A current that would have opened a
+# device shows as an overloaded line in the loading tables.
+# ASSUMPTION: a load under 0.01 per unit, one percent of its nominal voltage, is
+# without supply.
+protection_devices: operate
+
 # How the Phase 7 deploy shapes the charging of controlled EVs.
 # uncontrolled: controlled cars keep their session rows.
 # valley_fill_feeder: each controlled car fills the valleys of the feeder-head load.

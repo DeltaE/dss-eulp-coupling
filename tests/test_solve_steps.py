@@ -7,7 +7,10 @@ data: the gap of a step and its share of the load, the three behaviours of the c
 the columns of the step table, the line of the iteration limit and its place before the
 Solve line, the parts of a Master.dss, the setting reader, and a solve driven through a
 stub engine: the cut copy that is compiled, one Solve per step, the lines after the
-Solve line, an engine error on a step, and a round solve that fails on a step.
+Solve line, an engine error on a step, and a round solve that fails on a step. For the
+protection devices: the lines that hold them for a circuit with fuses only, with none
+and with all three classes, the event log lines of two fuses that blew, the devices
+that operated, the [WARN] lines and the count of loads without supply.
 
 Run directly (no pytest needed): python tests/test_solve_steps.py
 Or under pytest: pytest tests/test_solve_steps.py
@@ -27,6 +30,8 @@ import solve_steps  # noqa: E402
 from solve_steps import (STEP_COLUMNS, STEP_TABLE, STEPPED_MASTER, check, limit_line, master_parts,  # noqa: E402
                          report_lines, settings, solve_master, solve_values, step_row, with_lines_before_solve,
                          write_table)
+from solve_steps import (DEAD_PU, dead_loads, event_step, operated, parse_event, protection_devices,  # noqa: E402
+                         protection_lines, read_operated, warn_lines)
 
 DEPLOY = os.path.join(REPO_ROOT, "7_circuit_instantiation", "power_flow_sim_daily_EV_STO_DG_deploy.py")
 MASTER = ["Clear\n", "New Circuit.c1 bus1=b1\n", "Redirect Lines.dss\n", "Set MaxControlIter=10000\n",
@@ -366,6 +371,132 @@ def test_round_solve_that_fails_on_a_step_is_undone():
         assert needed in undo, needed
     # no solve of the deploy reads the flag once after a Compile any more
     assert "Solution.Converged)" not in deploy and deploy.count("solve_circuit(") == 5
+
+
+# ---------------------------------------------------------------- protection devices
+FUSES = ("New Line.l1 bus1=a.1 bus2=b.1\n"
+         "New Fuse.fuse_1 MonitoredObj=Line.l1 MonitoredTerm=1 RatedCurrent=100\n"
+         "new fuse.Fuse_2 MonitoredObj=Line.l2\n")
+OTHERS = ("New Recloser.rec_1 MonitoredObj=Line.l3\n"
+          "  New Relay.rel_1 MonitoredObj=Line.l4 type=current\n")
+# the event log of a winter solve in which two fuses blew at hour 11, second 1800
+EVENTS = ["Hour=11, Sec=1800, ControlIter=2, Element=Fuse.fuse_fuse(r:p158udt1056-p158udt2940)p158u_41685, "
+          "Action=PHASE 1 BLOWN",
+          "Hour=11, Sec=1800, ControlIter=3, Element=Fuse.fuse_fuse(r:p158udt5016-p158udt7420)p158u_41948, "
+          "Action=PHASE 1 BLOWN"]
+
+
+def test_protection_lines_for_fuses_only_none_and_all_three():
+    assert protection_lines([FUSES]) == ["BatchEdit Fuse..* enabled=no\n"]
+    assert protection_lines(["New Line.l1 bus1=a bus2=b\n", "! New Fuse.x in a comment\n"]) == []
+    assert protection_lines([FUSES, OTHERS]) == ["BatchEdit Fuse..* enabled=no\n",
+                                                 "BatchEdit Recloser..* enabled=no\n",
+                                                 "BatchEdit Relay..* enabled=no\n"]
+    assert protection_devices([FUSES, OTHERS]) == ["Fuse.fuse_1", "Fuse.Fuse_2", "Recloser.rec_1", "Relay.rel_1"]
+    # the lines go just before the Solve line, after the iteration limit when both are set
+    out = with_lines_before_solve(MASTER, [limit_line(100)] + protection_lines([FUSES]))
+    at = out.index("Solve mode=daily stepsize=15m number=4\n")
+    assert out[at - 2:at] == ["Set maxiterations=100\n", "BatchEdit Fuse..* enabled=no\n"]
+
+
+def test_event_log_lines_are_parsed():
+    ev = parse_event(EVENTS[0])
+    assert ev == {"hour": 11, "second": 1800.0, "element": "Fuse.fuse_fuse(r:p158udt1056-p158udt2940)p158u_41685",
+                  "action": "PHASE 1 BLOWN"}
+    assert event_step(ev["hour"], ev["second"], 900.0) == 46      # 11 h 30 min in steps of 15 min
+    assert event_step(0, 900.0, 900.0) == 1 and event_step(23, 3600.0, 900.0) == 96
+    assert parse_event("a line of another form") is None and parse_event("") is None
+
+
+def test_operated_devices_from_the_log_and_the_states():
+    closed = {"Fuse.fuse_1": "[closed, ]", "Fuse.fuse_2": "[closed, closed, closed]"}
+    assert operated([], closed, 900.0) == []
+    got = operated(EVENTS + ["Hour=11, Sec=1800, ControlIter=4, Element=Fuse.fuse_fuse(r:p158udt1056-p158udt2940)"
+                             "p158u_41685, Action=PHASE 2 BLOWN",
+                             "Hour=3, Sec=0, ControlIter=1, Element=Regulator.reg1, Action=CHANGED 1 TAP"], closed,
+                   900.0)
+    assert [d["device"] for d in got] == ["Fuse.fuse_fuse(r:p158udt1056-p158udt2940)p158u_41685",
+                                          "Fuse.fuse_fuse(r:p158udt5016-p158udt7420)p158u_41948"]
+    assert got[0]["action"] == "PHASE 1 BLOWN; PHASE 2 BLOWN" and got[1]["action"] == "PHASE 1 BLOWN"
+    assert [d["step"] for d in got] == [46, 46]
+    # a device that is open with no entry in the log
+    got = operated([], dict(closed, **{"Recloser.rec_1": "[open, open, open]"}), 900.0)
+    assert got == [{"device": "Recloser.rec_1", "action": "open after the last step", "step": None}]
+
+
+def test_warn_lines_name_the_device_the_action_the_step_and_the_loads():
+    lines = warn_lines("the first solve", operated(EVENTS, {}, 900.0), 614)
+    assert len(lines) == 2 and all(ln.startswith("[WARN] the first solve: Fuse.fuse_fuse(") for ln in lines)
+    assert "operated (PHASE 1 BLOWN) at step 46; 614 loads are under 0.01 per unit after the last step." in lines[0]
+    assert "p158u_41948" in lines[1]
+    assert "at an unknown step" in warn_lines("s", [{"device": "Relay.r", "action": "open", "step": None}], 0)[0]
+    assert warn_lines("s", [], 5) == [] and DEAD_PU == 0.01
+
+
+def test_settings_protection_devices():
+    with open(os.path.join(REPO_ROOT, "pipeline_config.yaml"), encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    assert settings(cfg)["protection"] == "operate"
+    assert settings(dict(cfg, protection_devices="hold"))["protection"] == "hold"
+    assert _stops(settings, dict(cfg, protection_devices="closed"))
+    assert _stops(settings, {k: v for k, v in cfg.items() if k != "protection_devices"})
+    with open(DEPLOY, encoding="utf-8") as f:
+        deploy = f.read()
+    assert 'if SOLVE_CHECK["protection"] == "hold":' in deploy
+    assert deploy.count("add_solve_lines(") == 4      # its definition and the three Master.dss files it writes
+
+
+class _ProtCircuit:
+    """Three loads and a standby load on four buses; bus c is dead."""
+
+    class _Loads:
+        AllNames = ["load_a_1", "load_a_2", "load_c", "standby_storage_load_c"]
+
+    class _Element:
+        BusNames = [""]
+
+    def __init__(self, events):
+        self.Solution = type("S", (), {"EventLog": events})()
+        self.Loads, self.ActiveCktElement = self._Loads(), self._Element()
+        self.AllNodeNames = ["a.1", "a.2", "c.1", "c.2", "c.3", "src.1"]
+        self.AllBusVmagPu = [1.01, 0.0, 0.004, 0.0, 0.009, 1.03]
+        self._bus = {"load.load_a_1": "a.1", "load.load_a_2": "A.2", "load.load_c": "c.1.2.3",
+                     "load.standby_storage_load_c": "c.1.2.3"}
+
+    def SetActiveElement(self, name):
+        self.ActiveCktElement.BusNames = [self._bus[name.lower()]]
+        return 1
+
+
+class _ProtEngine:
+    def __init__(self, events, states):
+        self.ActiveCircuit = _ProtCircuit(events)
+        self._states = states
+        engine = self
+
+        class _Text:
+            Result = ""
+
+            @property
+            def Command(self):
+                return ""
+
+            @Command.setter
+            def Command(self, cmd):
+                type(self).Result = engine._states[cmd[2:-len(".state")]]
+        self.Text = _Text()
+
+
+def test_read_operated_and_dead_loads_through_a_stub_engine():
+    states = {"Fuse.fuse_1": "[open, ]", "Fuse.Fuse_2": "[closed, ]"}
+    engine = _ProtEngine(["Hour=0, Sec=900, ControlIter=1, Element=Fuse.fuse_1, Action=PHASE 1 BLOWN"], states)
+    got = read_operated(engine, engine.ActiveCircuit, protection_devices([FUSES]), 900.0)
+    assert got == [{"device": "Fuse.fuse_1", "action": "PHASE 1 BLOWN", "step": 1}]
+    assert read_operated(_ProtEngine([], dict(states, **{"Fuse.fuse_1": "[closed, ]"})),
+                         _ProtCircuit([]), protection_devices([FUSES]), 900.0) == []
+    # load_a_2 (0 pu) and load_c (all three nodes under 0.01) are dead; the standby load is left out
+    assert dead_loads(engine.ActiveCircuit, {"standby_storage_load_c"}) == 2
+    assert dead_loads(engine.ActiveCircuit) == 3
 
 
 if __name__ == "__main__":

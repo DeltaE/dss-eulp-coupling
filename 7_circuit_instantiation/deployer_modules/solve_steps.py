@@ -27,6 +27,12 @@ The check (solve_check in pipeline_config.yaml), three behaviours:
   the last step.
 
 The table: STEP_TABLE beside the solve's Master.dss, one row per step, STEP_COLUMNS.
+
+Protection devices. After a solve, operated lists every Fuse, Recloser and Relay with
+an entry in the engine's event log or an open state. protection_lines gives the
+commands that disable every object of the three classes the circuit holds
+(protection_devices hold in pipeline_config.yaml). A disabled element is removed from
+the circuit solution, https://opendss.epri.com/Enabled.html , so it does not operate.
 """
 import csv
 import math
@@ -38,13 +44,20 @@ STEP_TABLE = "solve_steps.csv"
 STEP_COLUMNS = ["step", "converged", "iterations", "control_iterations", "source_kw", "losses_kw", "load_kw",
                 "other_kw", "gap_kw", "gap_share_pct", "fails_check"]
 BEHAVIOURS = ("flagged", "gap", "off")
+PROTECTION = ("operate", "hold")
+PROTECTION_CLASSES = ("Fuse", "Recloser", "Relay")
 # The cut copy of Master.dss that solve_master compiles; removed after the Compile.
 STEPPED_MASTER = "Master_stepped.dss"
+# ASSUMPTION: a load under 0.01 per unit, one percent of its nominal voltage, is without
+# supply. A load that is supplied at a low voltage stays well above this value.
+DEAD_PU = 0.01
 
 _SOLVE_RE = re.compile(r"(?i)^\s*solve\b")
 _STEPSIZE_RE = re.compile(r"(?i)\bstepsize\s*=\s*(\S+)")
 _NUMBER_RE = re.compile(r"(?i)\bnumber\s*=\s*(\d+)")
 _DAILY_RE = re.compile(r"(?i)\bmode\s*=\s*daily\b")
+_EVENT_RE = re.compile(r"(?i)hour\s*=\s*(-?\d+)\s*,\s*sec\s*=\s*([\d.]+)\s*,.*?element\s*=\s*([^,]+?)\s*,"
+                       r"\s*action\s*=\s*(.*)$")
 _STEP_UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0}
 
 
@@ -54,8 +67,8 @@ def _fail(key, value, expected):
 
 
 def settings(cfg):
-    """solve_check of the loaded pipeline_config.yaml, as {behaviour, gap_share_pct,
-    max_iterations}. max_iterations is a whole
+    """solve_check and protection_devices of the loaded pipeline_config.yaml, as
+    {behaviour, gap_share_pct, max_iterations, protection}. max_iterations is a whole
     number above 0 or None (the key left empty). A missing or unknown value prints
     [FAIL] and exits 1."""
     block = cfg.get("solve_check")
@@ -72,7 +85,11 @@ def settings(cfg):
     limit = block.get("max_iterations")
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
         _fail("solve_check.max_iterations", limit, "a whole number above 0, or empty")
-    return {"behaviour": behaviour, "gap_share_pct": float(share), "max_iterations": limit}
+    protection = cfg.get("protection_devices")
+    if protection not in PROTECTION:
+        _fail("protection_devices", protection, "one of " + ", ".join(PROTECTION))
+    return {"behaviour": behaviour, "gap_share_pct": float(share), "max_iterations": limit,
+            "protection": protection}
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +203,74 @@ def limit_line(max_iterations):
     return None if max_iterations is None else f"Set maxiterations={int(max_iterations)}\n"
 
 
+def protection_devices(texts):
+    """["<Class>.<name>"] of every Fuse, Recloser and Relay that the .dss texts define,
+    in their order."""
+    out = []
+    for text in texts:
+        for m in re.finditer(r"(?im)^\s*new\s+(fuse|recloser|relay)\.(\S+)", text):
+            cls = next(c for c in PROTECTION_CLASSES if c.lower() == m.group(1).lower())
+            out.append(f"{cls}.{m.group(2)}")
+    return out
+
+
+def protection_lines(texts):
+    """The commands that disable every Fuse, Recloser and Relay, one line per class,
+    only for a class the .dss texts hold."""
+    held = {d.split(".", 1)[0] for d in protection_devices(texts)}
+    return [f"BatchEdit {cls}..* enabled=no\n" for cls in PROTECTION_CLASSES if cls in held]
+
+
+# ---------------------------------------------------------------------------
+# The event log
+# ---------------------------------------------------------------------------
+def parse_event(line):
+    """{hour, second, element, action} of one line of the engine's event log
+    ("Hour=11, Sec=1800, ControlIter=2, Element=Fuse.f1, Action=PHASE 1 BLOWN"), or None
+    for a line of another form."""
+    m = _EVENT_RE.search(str(line))
+    if not m:
+        return None
+    return {"hour": int(m.group(1)), "second": float(m.group(2)), "element": m.group(3).strip(),
+            "action": m.group(4).strip()}
+
+
+def event_step(hour, second, step_seconds):
+    """The step, from 1, whose end is at hour and second of the solve."""
+    return int(round((hour * 3600.0 + second) / step_seconds))
+
+
+def operated(event_lines, states, step_seconds):
+    """[{device, action, step}] of the protection devices that operated, in the order of
+    their first event, then the devices that are open with no event. event_lines: the
+    engine's event log. states: {"<Class>.<name>": the text of its state property}. A
+    device counts when the log holds an entry of its class or its state holds "open".
+    action joins the device's distinct actions; step is that of its first event, None
+    without one."""
+    by = {}
+    for line in event_lines:
+        ev = parse_event(line)
+        if ev is None or ev["element"].split(".", 1)[0].lower() not in {c.lower() for c in PROTECTION_CLASSES}:
+            continue
+        rec = by.setdefault(ev["element"].lower(), {"device": ev["element"], "actions": [],
+                                                    "step": event_step(ev["hour"], ev["second"], step_seconds)})
+        if ev["action"] not in rec["actions"]:
+            rec["actions"].append(ev["action"])
+    for device, state in states.items():
+        if "open" in str(state).lower() and device.lower() not in by:
+            by[device.lower()] = {"device": device, "actions": ["open after the last step"], "step": None}
+    return [{"device": r["device"], "action": "; ".join(r["actions"]), "step": r["step"]} for r in by.values()]
+
+
+def warn_lines(name, devices, dead_loads):
+    """One [WARN] line per operated device (operated): the device, its action, the step
+    and the count of loads under DEAD_PU after the last step."""
+    return [f"[WARN] {name}: {d['device']} operated ({d['action']}) at "
+            f"{'step ' + str(d['step']) if d['step'] is not None else 'an unknown step'}; "
+            f"{dead_loads} loads are under {DEAD_PU:g} per unit after the last step."
+            for d in devices]
+
+
 # ---------------------------------------------------------------------------
 # The engine
 # ---------------------------------------------------------------------------
@@ -246,3 +331,36 @@ def solve_master(engine, master_path):
         if command and not command.startswith("!") and not command.startswith("//"):
             engine.Text.Command = command
     return circuit, rows, step_seconds
+
+
+def read_operated(engine, circuit, devices, step_seconds):
+    """operated for a solved circuit: the event log of its Solution and the state
+    property of each device of devices (protection_devices)."""
+    states = {}
+    for device in devices:
+        try:
+            engine.Text.Command = f"? {device}.state"
+            states[device] = str(engine.Text.Result)
+        except Exception:  # an engine without the state property: the event log decides
+            states[device] = ""
+    return operated([str(s) for s in (circuit.Solution.EventLog or [])], states, step_seconds)
+
+
+def dead_loads(circuit, skip=()):
+    """The count of loads whose every node is under DEAD_PU, read from the node voltages
+    of the engine after the last step. skip: load names left out (lower case)."""
+    pu = {str(n).lower(): float(v) for n, v in zip(circuit.AllNodeNames, circuit.AllBusVmagPu)}
+    by_bus = {}
+    for node in pu:
+        by_bus.setdefault(node.split(".")[0], []).append(node)
+    count = 0
+    for name in [str(n) for n in circuit.Loads.AllNames]:
+        if name.lower() in skip or name.lower() == "none":
+            continue
+        circuit.SetActiveElement(f"Load.{name}")
+        parts = str(circuit.ActiveCktElement.BusNames[0]).lower().split(".")
+        nodes = [f"{parts[0]}.{n}" for n in parts[1:] if n != "0"] or by_bus.get(parts[0], [])
+        volts = [pu[n] for n in nodes if n in pu]
+        if volts and max(volts) < DEAD_PU:
+            count += 1
+    return count

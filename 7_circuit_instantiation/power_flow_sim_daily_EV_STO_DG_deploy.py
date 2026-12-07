@@ -828,31 +828,47 @@ def retarget_master_to_daily(master_path, npts=96, stepsize="15m", comment_plots
         write_lines(master_path, out)
     return changed
 
+def folder_dss_texts(folder):
+    """The text of every .dss file of folder, in the order of their names."""
+    return [read_text(os.path.join(folder, fn)) for fn in sorted(os.listdir(folder)) if fn.lower().endswith(".dss")]
+
 def add_solve_lines(master_path):
     """Insert before the first Solve line of master_path the line that sets the
     iteration limit of solve_check.max_iterations, when it is set
-    (solve_steps.limit_line). Writes master_path."""
+    (solve_steps.limit_line), and, under protection_devices hold, the commands that
+    disable every Fuse, Recloser and Relay of the .dss files beside it
+    (solve_steps.protection_lines). Writes master_path when a line is added."""
     line = solve_steps.limit_line(SOLVE_CHECK["max_iterations"])
-    if line:
-        write_lines(master_path, solve_steps.with_lines_before_solve(read_lines(master_path), [line]))
+    extra = [line] if line else []
+    if SOLVE_CHECK["protection"] == "hold":
+        extra += solve_steps.protection_lines(folder_dss_texts(os.path.dirname(master_path)))
+    if extra:
+        write_lines(master_path, solve_steps.with_lines_before_solve(read_lines(master_path), extra))
 
 def solve_circuit(master_path, name, engine=None, fatal=True):
     """Every solve of the deploy: solve master_path one step per call
     (solve_steps.solve_master), write the step table solve_steps.csv beside it and print
     the report of the solve check (solve_check in pipeline_config.yaml). name is the
     solve in the printed lines. With fatal false a failed solve prints [WARN] where it
-    would print [FAIL]. Returns (circuit, passed)."""
+    would print [FAIL]. Then one [WARN] line for every Fuse, Recloser and Relay that
+    operated in the solve (solve_steps.read_operated). Returns (circuit, passed)."""
     if engine is None:
         engine = create_dss_engine()
         engine.AllowForms = False
         engine.Start(0)
-    circuit, rows, _ = solve_steps.solve_master(engine, master_path)
+    circuit, rows, step_seconds = solve_steps.solve_master(engine, master_path)
     summary = solve_steps.check(rows, SOLVE_CHECK["behaviour"], SOLVE_CHECK["gap_share_pct"])
     table = os.path.join(os.path.dirname(master_path), solve_steps.STEP_TABLE)
     solve_steps.write_table(table, rows)
     for line in solve_steps.report_lines(name, summary, SOLVE_CHECK["behaviour"], SOLVE_CHECK["gap_share_pct"],
                                          table, len(rows)):
         print(line if fatal else line.replace("[FAIL]", "[WARN]", 1))
+    devices = solve_steps.protection_devices(folder_dss_texts(os.path.dirname(master_path)))
+    operated = solve_steps.read_operated(engine, circuit, devices, step_seconds) if devices else []
+    if operated:
+        dead = solve_steps.dead_loads(circuit, {n.lower() for n in STANDBY_LOADS})
+        for line in solve_steps.warn_lines(name, operated, dead):
+            print(line)
     return circuit, summary["passed"]
 
 PEAK_FROM_ORIGINAL_KW = []  # loads sized from Loads_original.dss kW instead of a profile CSV

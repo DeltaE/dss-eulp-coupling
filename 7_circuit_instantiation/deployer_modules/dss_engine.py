@@ -28,6 +28,7 @@ and, for the stepped solve (solve_steps.py):
     DSScircuit.TotalPower, DSScircuit.Losses
     DSScircuit.AllElementNames, DSScircuit.AllElementLosses
     DSScircuit.FirstPCElement(), DSScircuit.NextPCElement()
+    DSScircuit.Solution.EventLog, DSScircuit.AllNodeNames, DSScircuit.AllBusVmagPu
 
 Windows keeps the real comtypes COM object (behaviour unchanged). Any other
 platform gets a thin adapter over opendssdirect. Select with sys.platform,
@@ -86,6 +87,10 @@ class _DirectSolution:
     @property
     def ControlIterations(self):
         return self._dss.Solution.ControlIterations()
+
+    @property
+    def EventLog(self):
+        return self._dss.Solution.EventLog()
 
     @property
     def Mode(self):
@@ -221,6 +226,15 @@ class _DirectCircuit:
     @property
     def AllElementLosses(self):
         return self._dss.Circuit.AllElementLosses()
+
+    @property
+    def AllNodeNames(self):
+        return self._dss.Circuit.AllNodeNames()
+
+    @property
+    def AllBusVmagPu(self):
+        # opendssdirect names it AllBusMagPu
+        return self._dss.Circuit.AllBusMagPu()
 
     def FirstPCElement(self):
         return self._dss.Circuit.FirstPCElement()

@@ -97,10 +97,12 @@ def test_direct_adapter_gives_what_the_stepped_solve_reads():
         return 0 if active["i"] >= len(names) else 1
 
     class _Fake:
-        Solution = _Calls(Converged=1, Iterations=7, ControlIterations=2, Mode=1, Number=1, StepSize=900.0)
+        Solution = _Calls(Converged=1, Iterations=7, ControlIterations=2, Mode=1, Number=1, StepSize=900.0,
+                          EventLog=["Hour=0, Sec=900, ControlIter=1, Element=Fuse.f1, Action=PHASE 1 BLOWN"])
         Circuit = _Calls(TotalPower=[-95.0, -10.0], Losses=[5000.0, 100.0], AllElementNames=names,
                          AllElementLosses=[0.0, 0.0, 5.0, 0.1, 100.0, 9.0, -10.0, 0.0],
-                         FirstPCElement=first, NextPCElement=nxt)
+                         FirstPCElement=first, NextPCElement=nxt, AllNodeNames=["a.1", "a.2"],
+                         AllBusMagPu=[1.0, 0.0])
         CktElement = _Calls(Name=lambda: names[active["i"]])
         Monitors = Loads = Bus = _Calls()
     circuit = _DirectCircuit(_Fake)
@@ -113,6 +115,9 @@ def test_direct_adapter_gives_what_the_stepped_solve_reads():
     assert row["converged"] == 1 and row["iterations"] == 7 and row["control_iterations"] == 2
     assert row["source_kw"] == 95.0 and row["losses_kw"] == 5.0
     assert row["load_kw"] == 100.0 and row["other_kw"] == -10.0 and row["gap_kw"] == 0.0
+    # what the reading of protection devices takes: the event log and the node voltages
+    assert solve_steps.operated(circuit.Solution.EventLog, {}, 900.0)[0]["step"] == 1
+    assert circuit.AllNodeNames == ["a.1", "a.2"] and circuit.AllBusVmagPu == [1.0, 0.0]
 
 
 def test_backend_override_rejects_unknown_value():
