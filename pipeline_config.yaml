@@ -11,6 +11,22 @@ quota:
   residential_order: auto
   commercial_order: auto
 
+# What Phase 3 compares when it matches a SMART-DS load shape to the donor's buildings.
+# monthly_peak (the default): the twelve monthly peaks of a commercial load shape against
+# those of a building, and the winter and summer peaks of a residential one, within the
+# tolerance steps of Phase 3.
+# annual_energy: the annual energy of the load shape against the annual electricity of the
+# building, within the same tolerance steps. The annual energy of a load shape is the sum
+# over the months of its mean kW times the hours of that month in 2018, the year of the
+# SMART-DS load data. The building value is the annual electricity column of the EULP
+# metadata, in kWh:
+# https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2024/comstock_amy2018_release_1/data_dictionary.tsv
+# Every other filter and Phase 4 stay as they are.
+# ASSUMPTION: under annual_energy one number stands for a building, so a matched building
+# can have other peaks than the load shape. The feeder then carries the energy of its
+# loads and not their peaks.
+matching_basis: monthly_peak
+
 # EULP releases on the OEDI data lake that Phase 5a downloads from. Each release sits in
 # the OEDI folder
 # https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/<year>/<release>/
