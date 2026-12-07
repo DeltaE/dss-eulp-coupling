@@ -20,6 +20,9 @@ the functions hold the rules only.
   file.
 - roof_area_m2(...), pv_kw_roof_and_use(...), storage_size(...): the size rules.
 - standby_pct(...): the %IdlingkW of a host's storage units from the standby setting.
+- service_transformer_cap(...): the sizes of a host capped at its service transformer
+  (service_transformer_cap in der_sizing), and cap_columns(on), the columns it adds to
+  der_hosts.csv.
 """
 import math
 import random
@@ -197,6 +200,37 @@ def storage_size(pv_kw, ratio_small, ratio_large, large_pv_kw, hours):
     ratio_small; kWh = hours x kW."""
     kw = (ratio_large if pv_kw > large_pv_kw else ratio_small) * pv_kw
     return kw, hours * kw
+
+
+SIZE_KEYS = ("pv_kw", "pv_kva", "storage_kw", "storage_kwh", "storage_kva")
+CAP_COLUMNS = ["service_transformer", "service_transformer_kva", "cap_status", "cap_factor"] + \
+    [f"{key}_before_cap" for key in SIZE_KEYS]
+CAP_STATUS = {"none": "no transformer", "several": "several"}
+
+
+def cap_columns(on):
+    """The columns the service transformer cap adds to der_hosts.csv: CAP_COLUMNS when
+    the cap is on, none when it is off."""
+    return list(CAP_COLUMNS) if on else []
+
+
+def service_transformer_cap(sizes, pv_host, storage_host, transformer_kva, status, share):
+    """Return (sizes, cap_status, factor) of one host. sizes: {pv_kw, pv_kva,
+    storage_kw, storage_kwh, storage_kva}. status: the host's service transformer status
+    (ev_control.service_transformers): with "one", T = transformer_kva; when the PV
+    inverter kVA (counted when pv_host) plus the battery inverter kVA (counted when
+    storage_host) is above share x T, every size is multiplied by share x T over that
+    sum (cap_status capped, factor below 1), else the sizes stay (within, factor 1).
+    With "none" or "several", or with no kVA for the transformer, the sizes stay,
+    cap_status is "no transformer" or "several" and factor is None."""
+    if status != "one" or not transformer_kva:
+        return dict(sizes), CAP_STATUS.get(status, CAP_STATUS["none"]), None
+    total = (sizes["pv_kva"] if pv_host else 0.0) + (sizes["storage_kva"] if storage_host else 0.0)
+    limit = share * transformer_kva
+    if total <= limit:
+        return dict(sizes), "within", 1.0
+    factor = limit / total
+    return {key: sizes[key] * factor for key in SIZE_KEYS}, "capped", factor
 
 
 def standby_pct(segment, host_storage_kw, standby_w, standby_pct_of_kw):

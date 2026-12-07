@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "7_circuit_instantiation", "deployer_
 from der_sizing import (FT2_TO_M2, annual_yield, der_choice, der_number, der_switch, der_value,  # noqa: E402
                         pick, pick_hosts, pv_kw_roof_and_use, roof_area_m2, segment_count, standby_pct,
                         storage_size)
+from der_sizing import CAP_COLUMNS, SIZE_KEYS, cap_columns, service_transformer_cap  # noqa: E402
 from growth import der_use_factor  # noqa: E402
 
 BASES = [f"load_{i:03d}" for i in range(40)]
@@ -308,6 +309,74 @@ def test_peak_ratio_stretched_host_missing_csv_stops():
         _readme_loadshapes(folder)
         os.remove(os.path.join(folder, "res_kw_1_pu.csv"))
         assert _stops(_deploy_sizing(folder, False), "load_s")
+
+
+# ---------------------------------------------------------------- the service transformer cap
+CAP_SIZES = {"pv_kw": 468.232, "pv_kva": 377.606, "storage_kw": 234.116, "storage_kwh": 468.232,
+             "storage_kva": 260.128}
+
+
+def test_cap_over_scales_every_size():
+    # 377.606 + 260.128 = 637.734 kVA behind a 150 kVA transformer
+    after, status, factor = service_transformer_cap(CAP_SIZES, True, True, 150.0, "one", 1.0)
+    assert status == "capped" and math.isclose(factor, 150.0 / 637.734)
+    for key in SIZE_KEYS:
+        assert math.isclose(after[key], CAP_SIZES[key] * 150.0 / 637.734)
+    assert math.isclose(after["pv_kva"] + after["storage_kva"], 150.0)
+    assert CAP_SIZES["pv_kw"] == 468.232          # the sizes given are not changed in place
+
+
+def test_cap_within_keeps_the_sizes():
+    after, status, factor = service_transformer_cap(CAP_SIZES, True, True, 750.0, "one", 1.0)
+    assert (after, status, factor) == (CAP_SIZES, "within", 1.0)
+    # exactly at the limit: within
+    assert service_transformer_cap(CAP_SIZES, True, True, 637.734, "one", 1.0)[1] == "within"
+
+
+def test_cap_one_device_counts_the_other_as_zero():
+    # PV only: 377.606 kVA against 300 kVA; the battery sizes of the row scale with it
+    after, status, factor = service_transformer_cap(CAP_SIZES, True, False, 300.0, "one", 1.0)
+    assert status == "capped" and math.isclose(factor, 300.0 / 377.606)
+    assert math.isclose(after["pv_kva"], 300.0) and math.isclose(after["storage_kw"], 234.116 * factor)
+    # battery only: 260.128 kVA is within 300 kVA
+    assert service_transformer_cap(CAP_SIZES, False, True, 300.0, "one", 1.0)[1:] == ("within", 1.0)
+    after, status, factor = service_transformer_cap(CAP_SIZES, False, True, 200.0, "one", 1.0)
+    assert status == "capped" and math.isclose(after["storage_kva"], 200.0)
+
+
+def test_cap_no_transformer_or_several_is_marked_and_not_capped():
+    assert service_transformer_cap(CAP_SIZES, True, True, None, "none", 1.0) == (CAP_SIZES, "no transformer", None)
+    assert service_transformer_cap(CAP_SIZES, True, True, None, "several", 1.0) == (CAP_SIZES, "several", None)
+    assert service_transformer_cap(CAP_SIZES, True, True, None, "one", 1.0) == (CAP_SIZES, "no transformer", None)
+
+
+def test_cap_share_below_one():
+    after, status, factor = service_transformer_cap(CAP_SIZES, True, True, 150.0, "one", 0.65)
+    assert status == "capped" and math.isclose(factor, 0.65 * 150.0 / 637.734)
+    assert math.isclose(after["pv_kva"] + after["storage_kva"], 97.5)
+    # 750 kVA holds the host at share 1.0 and not at share 0.5
+    assert service_transformer_cap(CAP_SIZES, True, True, 750.0, "one", 0.5)[1] == "capped"
+
+
+def test_cap_columns_only_with_the_setting_on():
+    assert cap_columns(False) == []
+    assert cap_columns(True) == CAP_COLUMNS == [
+        "service_transformer", "service_transformer_kva", "cap_status", "cap_factor", "pv_kw_before_cap",
+        "pv_kva_before_cap", "storage_kw_before_cap", "storage_kwh_before_cap", "storage_kva_before_cap"]
+    with open(os.path.join(REPO_ROOT, "7_circuit_instantiation", "power_flow_sim_daily_EV_STO_DG_deploy.py"),
+              encoding="utf-8") as f:
+        deploy = f.read()
+    # der_hosts.csv: the 29 columns, then the cap columns when the setting is on
+    assert "columns=der_cols + cap_columns(SERVICE_CAP)).to_csv(" in deploy
+    cols = deploy[deploy.index("der_cols = ["):]
+    assert len(eval(cols[len("der_cols = "):cols.index("]") + 1])) == 29
+    # the cap acts after host_sizes and before der_hosts.csv and the Storage and PV statements
+    assert deploy.index("DER_ROWS[b] = host_sizes(") < deploy.index("= service_transformer_cap(") \
+        < deploy.index('"der_hosts.csv"), index=False)') < deploy.index('row = DER_ROWS[base]')
+    with open(os.path.join(REPO_ROOT, "pipeline_config.yaml"), encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    assert der_switch(cfg, "service_transformer_cap") is False
+    assert 0 < der_number(cfg, "service_transformer_cap_share") <= 1
 
 
 if __name__ == "__main__":

@@ -426,6 +426,7 @@ from ev_control import valley_fill, valley_fill_curves, monitor_p_kw, service_tr
 from ev_control import water_fill, plugin_order, forecast_curve, start_offsets
 from der_sizing import (SEGMENTS, der_choice, der_number, der_value, annual_yield, roof_area_m2,
                         pv_kw_roof_and_use, storage_size, standby_pct)
+from der_sizing import SIZE_KEYS, cap_columns, der_switch, service_transformer_cap
 from storage_control import simple_targets, tuned_targets, schedule, best_start, feeding_lines
 
 # DER sizing from der_sizing in pipeline_config.yaml (repository root, one level above ROOT)
@@ -507,6 +508,12 @@ SIMPLE_MEAN_FRACTION = der_number(CFG, "simple_mean_fraction")
 STORAGE_MAX_CONTROL_ITER   = int(der_number(CFG, "storage_max_control_iter"))
 STORAGE_KW_BAND_PCT        = der_number(CFG, "storage_kw_band_pct")
 STORAGE_DISP_FACTOR        = der_number(CFG, "storage_disp_factor")
+SERVICE_CAP                = der_switch(CFG, "service_transformer_cap")
+SERVICE_CAP_SHARE          = der_number(CFG, "service_transformer_cap_share")
+if SERVICE_CAP_SHARE <= 0:
+    print(f"[FAIL] der_sizing.service_transformer_cap_share in pipeline_config.yaml is {SERVICE_CAP_SHARE}; "
+          "expected a number above 0.")
+    sys.exit(1)
 # Size parameters per segment, the sizing_case entry where a parameter has three
 SIZE = {}
 for _seg in SEGMENTS:
@@ -1605,12 +1612,33 @@ if DER_HOST_LIST:
         DER_ROWS[b] = host_sizes(b, seg, bldg_of_host, annual_yield_kwh_per_kw, use_factor)
         DER_ROWS[b]["units"] = len(der_units(b))
         DER_ROWS[b]["legs"] = DER_ROWS[b]["units"] > 1
+    if SERVICE_CAP:
+        # service_transformer_cap: every size of a host whose PV and battery inverter kVA
+        # are above the share of its service transformer's kVA is scaled down, here,
+        # before anything reads a size (der_sizing.service_transformer_cap)
+        cap_texts = [read_text(os.path.join(OUT_DIR, fn)) for fn in sorted(dss_files)]
+        cap_of, cap_found = service_transformers(cap_texts, {n: i["bus1"] for n, i in parsed_loads_map.items()})
+        cap_net = network_growth.read_network("\n".join(cap_texts))
+        for b in DER_HOST_LIST:
+            row = DER_ROWS[b]
+            leg = b + "_1" if (b + "_1" in parsed_loads_map and b + "_2" in parsed_loads_map) else b
+            tr_name = cap_of.get(leg)
+            tr_kva = cap_net["transformer_of"][tr_name.lower()]["windings"][0][3] if tr_name else None
+            before = {key: row[key] for key in SIZE_KEYS}
+            after, cap_status, cap_factor = service_transformer_cap(
+                before, row["pv_host"], row["storage_host"], tr_kva, cap_found.get(leg, "none"), SERVICE_CAP_SHARE)
+            row.update(after)
+            row.update({"service_transformer": tr_name, "service_transformer_kva": tr_kva, "cap_status": cap_status,
+                        "cap_factor": cap_factor, **{f"{key}_before_cap": before[key] for key in SIZE_KEYS}})
+        print(f"Sizing -> service transformer cap at share {SERVICE_CAP_SHARE:g}: "
+              + ", ".join(f"{label} {sum(1 for r in DER_ROWS.values() if r['cap_status'] == label)}"
+                          for label in ("capped", "within", "no transformer", "several")))
 der_cols = ["base", "segment", "pv_host", "storage_host", "loadshape", "bldg_id", "floor_area_ft2", "stories",
             "building_type", "roof_floor_stories_m2", "roof_metadata_m2", "annual_use_kwh", "annual_yield_kwh_per_kw",
             "pv_rule", "sizing_case", "roof_area_source", "coverage_rule", "roof_used_m2", "pv_cap_roof_kw",
             "pv_cap_use_kw", "roof_binds", "peak_kw", "pv_kw", "pv_kva", "storage_kw", "storage_kwh", "storage_kva",
             "legs", "units"]
-pd.DataFrame([DER_ROWS[b] for b in DER_HOST_LIST], columns=der_cols).to_csv(
+pd.DataFrame([DER_ROWS[b] for b in DER_HOST_LIST], columns=der_cols + cap_columns(SERVICE_CAP)).to_csv(
     os.path.join(OUT_DIR, "der_hosts.csv"), index=False)
 for seg in SEGMENTS:
     seg_rows = [r for r in DER_ROWS.values() if r["segment"] == seg]

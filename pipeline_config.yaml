@@ -276,6 +276,36 @@ der_sizing:
   # an array at a host with a low peak from being negligible. A higher minimum
   # raises PV output at hosts with a low peak.
   pv_min_kw: 10.0
+  # true: the PV and storage of a host are capped at its service transformer. T is the
+  # kVA of the first winding of the host's service transformer. When the PV inverter
+  # kVA plus the battery inverter kVA of the host is above service_transformer_cap_share
+  # x T, every size of the host (PV kW and kVA, battery kW, kWh and kVA) is multiplied
+  # by service_transformer_cap_share x T over that sum. A host with PV only or with a
+  # battery only counts the other as 0. The minimum sizes of peak_ratio do not undo the
+  # cap. A host with no service transformer, or with several, is not capped, and
+  # der_hosts.csv marks it. With true, der_hosts.csv gains the transformer, its kVA,
+  # the status, the factor and the five sizes before the cap. false (the default): the
+  # sizes are as the rules above give them.
+  # ASSUMPTION: each host is measured alone against the whole kVA of its transformer,
+  # so hosts that share a transformer can together exceed it.
+  service_transformer_cap: false
+  # ASSUMPTION: the inverter kVA of a host is at most 0.65 of the kVA of its service
+  # transformer. Interconnection screens compare the aggregate export capacity on a
+  # shared secondary with a share of the transformer nameplate rating and send a
+  # project above it to a further review. They set no size; this setting uses their
+  # measure as a sizing rule. 0.65: the shared transformer screen "20 kW or 65% of the
+  # transformer Nameplate Rating", Oregon Public Utility Commission, docket UM 2111,
+  # workshop of 14 September 2022, Attachment B,
+  # https://edocs.puc.state.or.us/efdocs/HAH/um2111hah123933.pdf
+  # A stricter public value is 0.5: "no more than 50% of the service transformer
+  # rating", California Public Utilities Commission, Rule 21 screens,
+  # https://docs.cpuc.ca.gov/published/COMMENT_DECISION/3569-13.htm
+  # The sum of the PV and battery inverter kVA follows the nameplate rating as "the
+  # sum-total of maximum rated power output of all of a DER's constituent generating
+  # units and/or ESS", Interstate Renewable Energy Council, 12 March 2024,
+  # https://pscdocs.utah.gov/Rules/23R31201/332794IRECPrsntnMar122024TchnclCnfrnc3-12-2024.pdf
+  # A lower value gives smaller systems.
+  service_transformer_cap_share: 0.65
   # How the batteries run; schedule is the default. simple: kWTarget =
   # simple_peak_fraction x the view's daily peak, kWTargetLow = simple_mean_fraction x
   # its daily mean. tuned: kWTarget at the level above which the view's curve holds the
