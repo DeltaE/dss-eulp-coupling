@@ -172,8 +172,10 @@ Steps
    computed host by host on the view's forecast, each schedule joining it; under
    schedule_start best from the start of SCHEDULE_START_PCTS whose plan leaves the
    lowest maximum (best_start), written as the batteries' %stored.
-8. Compiles Master.dss in OpenDSS (dss_engine), which runs its Solve and Export lines,
-   and reads Solution.Converged.
+8. Solves Master.dss in OpenDSS (dss_engine) one time step per call and runs its
+   Export lines (solve_steps.py); writes solve_steps.csv, one row per step with the
+   converged flag and the power gap, and applies solve_check of pipeline_config.yaml.
+   Every other solve of the deploy goes the same way and writes its own solve_steps.csv.
 9. When converged, reads every load Monitor through the engine (no Export lines) and
    writes the load voltage tables (per unit of the load's bus base kV), and reads each
    battery's state monitor for StorageControl/storage_targets.csv.
@@ -353,7 +355,7 @@ Stops (exit 1 unless noted)
 - offpeak_start: tariffs_dir unset or without the tariff file; without a window, a car's energy longer
   than the day at its power (ValueError).
 - Uncaught exception: any Python error that the stops above do not catch.
-- Solution.Converged is not True after Compile, or the circuit was not compiled.
+- The first solve fails the solve check (solve_check), or the circuit was not compiled.
 - exit 0 otherwise.
 """
 
@@ -452,7 +454,9 @@ from ev_cars import seed as ev_draw_seed
 import growth as growth_rules
 import planning_limits
 import network_growth
+import solve_steps
 CFG = load_config()
+SOLVE_CHECK = solve_steps.settings(CFG)
 HORIZON_DAYS = horizon_days(CFG)
 NPTS = IRRADIANCE_NPTS * HORIZON_DAYS   # steps of the solve and of every loadshape
 EV_VALLEY_DAY = ev_valley_day(CFG)
@@ -816,6 +820,33 @@ def retarget_master_to_daily(master_path, npts=96, stepsize="15m", comment_plots
     if changed:
         write_lines(master_path, out)
     return changed
+
+def add_solve_lines(master_path):
+    """Insert before the first Solve line of master_path the line that sets the
+    iteration limit of solve_check.max_iterations, when it is set
+    (solve_steps.limit_line). Writes master_path."""
+    line = solve_steps.limit_line(SOLVE_CHECK["max_iterations"])
+    if line:
+        write_lines(master_path, solve_steps.with_lines_before_solve(read_lines(master_path), [line]))
+
+def solve_circuit(master_path, name, engine=None, fatal=True):
+    """Every solve of the deploy: solve master_path one step per call
+    (solve_steps.solve_master), write the step table solve_steps.csv beside it and print
+    the report of the solve check (solve_check in pipeline_config.yaml). name is the
+    solve in the printed lines. With fatal false a failed solve prints [WARN] where it
+    would print [FAIL]. Returns (circuit, passed)."""
+    if engine is None:
+        engine = create_dss_engine()
+        engine.AllowForms = False
+        engine.Start(0)
+    circuit, rows, _ = solve_steps.solve_master(engine, master_path)
+    summary = solve_steps.check(rows, SOLVE_CHECK["behaviour"], SOLVE_CHECK["gap_share_pct"])
+    table = os.path.join(os.path.dirname(master_path), solve_steps.STEP_TABLE)
+    solve_steps.write_table(table, rows)
+    for line in solve_steps.report_lines(name, summary, SOLVE_CHECK["behaviour"], SOLVE_CHECK["gap_share_pct"],
+                                         table, len(rows)):
+        print(line if fatal else line.replace("[FAIL]", "[WARN]", 1))
+    return circuit, summary["passed"]
 
 PEAK_FROM_ORIGINAL_KW = []  # loads sized from Loads_original.dss kW instead of a profile CSV
 
@@ -1804,12 +1835,9 @@ def run_base_solve(transformer_names):
                     [f"New Monitor.mt_{n} element=Transformer.{name} terminal=1 mode=1\n"
                      for n, name in enumerate(transformer_names, start=1)])
         add_redirect_before_solve(base_master, "Monitors_Transformers.dss")
-    engine = create_dss_engine()
-    engine.AllowForms = False
-    engine.Start(0)
-    engine.Text.Command = f'Compile "{base_master}"'
-    circuit = engine.ActiveCircuit
-    if not bool(circuit.Solution.Converged):
+    add_solve_lines(base_master)
+    circuit, solved = solve_circuit(base_master, "the EV base solve")
+    if not solved:
         print(f"[FAIL] The EV base solve did not converge: {base_master}")
         sys.exit(1)
     def read_p(name):
@@ -1858,12 +1886,9 @@ def view_solve(name, layers, monitors):
                 [f"New Monitor.ms_{n} element={el} terminal={t} mode=1\n"
                  for n, (_, el, t) in enumerate(monitors, start=1)])
     add_redirect_before_solve(smaster, "Monitors_StorageViews.dss")
-    engine = create_dss_engine()
-    engine.AllowForms = False
-    engine.Start(0)
-    engine.Text.Command = f'Compile "{smaster}"'
-    circuit = engine.ActiveCircuit
-    if not bool(circuit.Solution.Converged):
+    add_solve_lines(smaster)
+    circuit, solved = solve_circuit(smaster, f"the storage {name}")
+    if not solved:
         print(f"[FAIL] The storage {name} did not converge: {smaster}")
         sys.exit(1)
     out = {}
@@ -2419,6 +2444,7 @@ if master_dss_path:
         add_redirect_before_solve(master_dss_path, LOADING_MONITORS_FILE)
     if n_storage > 0:
         add_redirect_before_solve(master_dss_path, None, f"Set MaxControlIter={STORAGE_MAX_CONTROL_ITER}\n")
+    add_solve_lines(master_dss_path)
     assert_expected_redirects(
         master_dss_path,
         storage_present=(n_storage > 0),
@@ -2603,15 +2629,11 @@ def network_growth_rounds(tables):
         write_lines(os.path.join(OUT_DIR, LOADING_MONITORS_FILE), monitor_text)
 
     def solve():
-        engine = create_dss_engine()
-        engine.AllowForms = False
-        engine.Start(0)
-        engine.Text.Command = f'Compile "{master_dss_path}"'
-        solved = bool(engine.ActiveCircuit.Solution.Converged)
+        solved_circuit, solved = solve_circuit(master_dss_path, "the solve of a network growth round", fatal=False)
         if solved:
             assert_monitor_exports(master_dss_path, monitor_names + head_monitor_names(
                 planning_limits.head_lines(read_text(master_dss_path))), OUT_DIR)
-        return engine.ActiveCircuit, solved
+        return solved_circuit, solved
 
     def attempt(label, step, items, notes):
         """Apply items and solve. True when the solve converges; else the step is undone."""
@@ -2624,7 +2646,8 @@ def network_growth_rounds(tables):
             shutil.copy2(os.path.join(OUT_DIR, fn), os.path.join(last_dir, fn))
         round_dir = os.path.join(OUT_DIR, f"round_{labels[-1]}")
         keep = ["loading_lines.csv", "loading_transformers.csv", "planning_limits.csv", "heads.csv",
-                "growth_blocks.csv", "load_voltage_loads.csv", "loading_phase_currents.csv"] \
+                "growth_blocks.csv", "load_voltage_loads.csv", "loading_phase_currents.csv",
+                solve_steps.STEP_TABLE] \
             + [f"{circuit_name}_Mon_{name}_1.csv" for name in head_monitor_names(
                 [(h["head"], h["line"]) for h in tables["heads"]])] \
             + (["load_voltages.parquet", "load_voltage_steps.csv"] if labels[-1] == "0" else [])
@@ -2648,6 +2671,7 @@ def network_growth_rounds(tables):
         reload_net()
         new_circuit, solved = solve()
         if not solved:
+            undone_table = read_text(os.path.join(OUT_DIR, solve_steps.STEP_TABLE))
             for fn in top_files():
                 os.remove(os.path.join(OUT_DIR, fn))
             for fn in os.listdir(last_dir):
@@ -2657,6 +2681,8 @@ def network_growth_rounds(tables):
             circuit, solved = solve()  # the engine holds the last converged solve again
             if not solved:
                 raise RuntimeError("The circuit of the last converged solve did not converge again.")
+            # the step table of the undone solve, kept beside that of the last solve
+            write_text(os.path.join(OUT_DIR, f"solve_steps_undone_{label}.csv"), undone_table)
             note = "; ".join(notes + [f"no convergence after {step}: the step is undone"])
             ROUNDS.append(round_row(label, step, len(items), note, done=False))
             print(f"[WARN] network growth: the solve after {step} ({len(items)} items, round {label}) did not "
@@ -2728,13 +2754,8 @@ DSStext  = DSSobj.Text
 DSScircuit = DSSobj.ActiveCircuit
 
 if COMPILE_CIRCUIT and master_dss_path:
-    # Compile first
-    DSStext.Command = f'Compile "{master_dss_path}"'
-
-
-    # Run the 96-step daily simulation
-    # DSScircuit.Solution.Solve()
-    converged = bool(DSScircuit.Solution.Converged)
+    # Compile and solve, one step per call (solve_circuit)
+    DSScircuit, converged = solve_circuit(master_dss_path, "the first solve", DSSobj)
     print(f"Converged? {converged}")
 
     # Master.dss's own embedded "Solve"/"Export Monitors" lines run as part of

@@ -385,6 +385,41 @@ voltage_band:
   low_pu: 0.95
   high_pu: 1.05
 
+# The check of every OpenDSS solve of the Phase 7 deploy (solve_steps.py). The deploy
+# solves one time step per call and reads the engine's converged flag after each step.
+# It writes one row per step to solve_steps.csv beside the solve: the flag, the
+# iterations and the power gap of the step, which is the source power minus the power
+# into all power conversion elements minus the losses.
+# behaviour: flagged | gap | "off".
+#   flagged: a step the engine flags as not converged fails the solve.
+#   gap: a flagged step fails the solve when its gap is above gap_share_pct of the power
+#     into the loads of that step. Flagged steps within it are counted and reported.
+#   "off": the steps are recorded and reported, and the solve passes or fails by the
+#     flag after the last step. Keep the quotes: off without quotes is a boolean in YAML.
+# A failed first solve, EV base solve or storage view solve ends the deploy with [FAIL].
+# A failed solve of a network growth round undoes the step of that round and ends the
+# rounds.
+# ASSUMPTION: the default behaviour is gap. A step can stop at the engine's iteration
+# limit with its power in balance, and a higher limit does not make every such step
+# converge, so the flag alone would fail solves whose values are sound. A flagged step
+# that does not balance is no solution, and gap fails it.
+solve_check:
+  behaviour: gap
+  # ASSUMPTION: a flagged step whose gap is at most 0.1 percent of the power into its
+  # loads counts as solved. A step that stops at the iteration limit close to its
+  # solution has a gap far below this value, and a step that diverges has a gap above
+  # it. A lower value fails more flagged steps.
+  gap_share_pct: 0.1
+  # The largest count of power flow iterations per solution, a whole number above 0, or
+  # empty. A number writes Set maxiterations=<n> before the Solve line of every
+  # Master.dss the deploy solves. Empty writes no line and the engine keeps its limit.
+  # ASSUMPTION: the default is empty, the engine's own limit of 15 iterations
+  # (https://opendss.epri.com/MaxIterations.html). OpenDSS reports 4 to 10 iterations
+  # for a first power flow solution and 2 to 3 for the next solutions of a time series
+  # (https://opendss.epri.com/OpenDSSSolutionTechniques.html). A higher limit lets a slow
+  # step finish. It also changes the path of the solve, so other steps can become slow.
+  max_iterations:
+
 # How the Phase 7 deploy shapes the charging of controlled EVs.
 # uncontrolled: controlled cars keep their session rows.
 # valley_fill_feeder: each controlled car fills the valleys of the feeder-head load.
