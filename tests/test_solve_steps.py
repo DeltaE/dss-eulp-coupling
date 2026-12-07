@@ -380,9 +380,9 @@ FUSES = ("New Line.l1 bus1=a.1 bus2=b.1\n"
 OTHERS = ("New Recloser.rec_1 MonitoredObj=Line.l3\n"
           "  New Relay.rel_1 MonitoredObj=Line.l4 type=current\n")
 # the event log of a winter solve in which two fuses blew at hour 11, second 1800
-EVENTS = ["Hour=11, Sec=1800, ControlIter=2, Element=Fuse.fuse_fuse(r:p158udt1056-p158udt2940)p158u_41685, "
+EVENTS = ["Hour=11, Sec=1800, ControlIter=2, Element=Fuse.fuse_fuse(r:mvbus1056-mvbus2940)f_41685, "
           "Action=PHASE 1 BLOWN",
-          "Hour=11, Sec=1800, ControlIter=3, Element=Fuse.fuse_fuse(r:p158udt5016-p158udt7420)p158u_41948, "
+          "Hour=11, Sec=1800, ControlIter=3, Element=Fuse.fuse_fuse(r:mvbus5016-mvbus7420)f_41948, "
           "Action=PHASE 1 BLOWN"]
 
 
@@ -401,7 +401,7 @@ def test_protection_lines_for_fuses_only_none_and_all_three():
 
 def test_event_log_lines_are_parsed():
     ev = parse_event(EVENTS[0])
-    assert ev == {"hour": 11, "second": 1800.0, "element": "Fuse.fuse_fuse(r:p158udt1056-p158udt2940)p158u_41685",
+    assert ev == {"hour": 11, "second": 1800.0, "element": "Fuse.fuse_fuse(r:mvbus1056-mvbus2940)f_41685",
                   "action": "PHASE 1 BLOWN"}
     assert event_step(ev["hour"], ev["second"], 900.0) == 46      # 11 h 30 min in steps of 15 min
     assert event_step(0, 900.0, 900.0) == 1 and event_step(23, 3600.0, 900.0) == 96
@@ -411,12 +411,12 @@ def test_event_log_lines_are_parsed():
 def test_operated_devices_from_the_log_and_the_states():
     closed = {"Fuse.fuse_1": "[closed, ]", "Fuse.fuse_2": "[closed, closed, closed]"}
     assert operated([], closed, 900.0) == []
-    got = operated(EVENTS + ["Hour=11, Sec=1800, ControlIter=4, Element=Fuse.fuse_fuse(r:p158udt1056-p158udt2940)"
-                             "p158u_41685, Action=PHASE 2 BLOWN",
+    got = operated(EVENTS + ["Hour=11, Sec=1800, ControlIter=4, Element=Fuse.fuse_fuse(r:mvbus1056-mvbus2940)"
+                             "f_41685, Action=PHASE 2 BLOWN",
                              "Hour=3, Sec=0, ControlIter=1, Element=Regulator.reg1, Action=CHANGED 1 TAP"], closed,
                    900.0)
-    assert [d["device"] for d in got] == ["Fuse.fuse_fuse(r:p158udt1056-p158udt2940)p158u_41685",
-                                          "Fuse.fuse_fuse(r:p158udt5016-p158udt7420)p158u_41948"]
+    assert [d["device"] for d in got] == ["Fuse.fuse_fuse(r:mvbus1056-mvbus2940)f_41685",
+                                          "Fuse.fuse_fuse(r:mvbus5016-mvbus7420)f_41948"]
     assert got[0]["action"] == "PHASE 1 BLOWN; PHASE 2 BLOWN" and got[1]["action"] == "PHASE 1 BLOWN"
     assert [d["step"] for d in got] == [46, 46]
     # a device that is open with no entry in the log
@@ -428,7 +428,7 @@ def test_warn_lines_name_the_device_the_action_the_step_and_the_loads():
     lines = warn_lines("the first solve", operated(EVENTS, {}, 900.0), 614)
     assert len(lines) == 2 and all(ln.startswith("[WARN] the first solve: Fuse.fuse_fuse(") for ln in lines)
     assert "operated (PHASE 1 BLOWN) at step 46; 614 loads are under 0.01 per unit after the last step." in lines[0]
-    assert "p158u_41948" in lines[1]
+    assert "f_41948" in lines[1]
     assert "at an unknown step" in warn_lines("s", [{"device": "Relay.r", "action": "open", "step": None}], 0)[0]
     assert warn_lines("s", [], 5) == [] and DEAD_PU == 0.01
 
