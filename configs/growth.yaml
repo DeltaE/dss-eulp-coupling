@@ -298,6 +298,15 @@ network_growth:
   # Rounds of as-needed steps after round 0, a whole number, 0 or above. 5: the upgrade
   # iteration threshold of NREL DISCO, Upgrade Cost Analysis (above).
   max_rounds: 5
+  # The largest count of circuits a reconductor item, or of units a service_transformer
+  # item, may ask for: a whole number above 0, or null for no bound. An item above it
+  # ends the deploy with [FAIL] and exit 1. The message names the element, the count,
+  # the bound, the peak and its step, and nothing is built in that round. The bound also
+  # holds for the items of carry_forward and planned.
+  # ASSUMPTION: 10 circuits or units. It is a backstop: a peak that calls for more
+  # parallel equipment than this comes from a solve that went wrong and is no plan. The
+  # largest count a balanced solve asked for in testing was 4 circuits.
+  max_item_count: 10
   # The SMART-DS feeder folders whose LineCodes and transformer ratings a step may use:
   # region (every feeder folder under the folder that holds the topology's substation
   # folder) | substation (the feeder folders of the substation folder) | feeder (the

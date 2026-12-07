@@ -2751,13 +2751,22 @@ def network_growth_rounds(tables):
     watched = network_growth.watched_lines("\n".join(
         read_text(os.path.join(OUT_DIR, fn)) for fn in top_files() if fn.lower().endswith(".dss")))
     going = True
+    try:  # max_item_count: an item that asks for more circuits or units ends the deploy
+        network_growth.bound_planned(planned, network_growth.item_bound(ng))
+    except network_growth.NetworkGrowthError as e:
+        print(f"[FAIL] network growth: {e}.")
+        sys.exit(1)
     if planned:
         going = attempt("planned", "planned", planned, [])
     used = 0
     while going and ng["mode"] == "as_needed" and used < ng["max_rounds"]:
-        step, items, notes = network_growth.next_step(
-            LOADING_NET, tables["heads"], tables["lines"], tables["transformers"], tables["phase_amps"],
-            tables["load_min"], catalog, substation, ng, limits, low, express, state, watched)
+        try:
+            step, items, notes = network_growth.next_step(
+                LOADING_NET, tables["heads"], tables["lines"], tables["transformers"], tables["phase_amps"],
+                tables["load_min"], catalog, substation, ng, limits, low, express, state, watched)
+        except network_growth.NetworkGrowthError as e:
+            print(f"[FAIL] network growth: {e}.")
+            sys.exit(1)
         for note in notes:
             print(f"[WARN] network growth: {note}.")
         if step is None:
