@@ -55,7 +55,7 @@ Phase 1 runs `python -m eulp_metadata.build --cluster pipeline_state` with `PYTH
 
 ### Phase 3: Tolerance matching (3_tolerance_matching)
 
-`run_case.py` copies `review_parquet_matches.csv` from Phase 2 into `<ws>/3_tolerance_matching/`. `phase3_match.py` then runs `match_smartds_parquets_impl.py`. It matches each SMART-DS loadshape to the donor's buildings by monthly peaks, in tolerance steps of 5 % up to 50 % (commercial) or 95 % (residential). A loadshape that matches no building within the largest step takes the buildings of the next 5 % step that matches; the script prints a `[phase3]` line and the `Tolerance` column records the step reached.
+`run_case.py` copies `review_parquet_matches.csv` from Phase 2 into `<ws>/3_tolerance_matching/`. `phase3_match.py` then runs `match_smartds_parquets_impl.py`. It matches each SMART-DS loadshape to the donor's buildings by monthly peaks, in tolerance steps of 5 % up to 50 % (commercial) or 95 % (residential). With `matching_basis: annual_energy` in `pipeline_config.yaml` (default `monthly_peak`) it compares the annual energy of the loadshape, the sum over the months of `Monthly_Average` times the hours of the month, with the annual electricity of the building, in the same steps (README, "Pipeline Phases"). A loadshape that matches no building within the largest step takes the buildings of the next 5 % step that matches; the script prints a `[phase3]` line and the `Tolerance` column records the step reached.
 
 ### Phase 4: Quota assignment (4_quota_assignment)
 
