@@ -597,7 +597,7 @@ Existing equipment is touched only when it is over its limit. New and rebuilt eq
 | `head_metric` | `largest_phase`, `three_phase_kva`; default `largest_phase` | The measure of a head against `head_limit_percent` |
 | `sizing_percent` | above 0, at most 100; default 75 | The loading of new and rebuilt equipment at the peak that called for it |
 | `max_rounds` | whole number, 0 or above; default 5 | Rounds of as-needed steps after round 0 |
-| `max_item_count` | whole number above 0, or `null`; default 10 | The largest count of circuits a `reconductor` item, or of units a `service_transformer` item, may ask for. `null`: no bound. It also holds for the items of `carry_forward` and `planned`. ASSUMPTION: 10 is a backstop; a peak that calls for more parallel equipment comes from a solve that went wrong. The largest count a balanced solve asked for in testing was 4 circuits |
+| `max_item_count` | whole number above 0, or `null`; default 10 | The largest count of circuits a `reconductor` item, or of units a `service_transformer` item, may ask for. `null`: no bound. It also holds for the items of `carry_forward` and `planned`. ASSUMPTION: 10 is a backstop; a peak that calls for more parallel equipment comes from a solve that went wrong. Equipment in parallel beyond a handful of units on one element is not a planning choice |
 | `catalog` | `region`, `substation`, `feeder`; default `region` | The SMART-DS feeder folders whose LineCodes and transformer ratings a step may use |
 | `carry_forward` | `null` or a path | A `network_growth_built.yaml` of an earlier planning year or of the other season of the same case |
 | `planned` | a list of items | Items in the format of `network_growth_built.yaml` |
@@ -767,6 +767,8 @@ Each circuit folder gets `baseline_review_items.csv`, one row per item built on 
 - `solve_check.max_iterations` changes the path of a solve. A step that converges under a higher limit can leave a later step slow, so the flagged steps of two limits can differ.
 - `service_transformer_cap` measures each host alone against the whole kVA of its transformer, so hosts that share a transformer can together exceed it. A host with no service transformer or with several is not capped.
 - `protection_devices: hold` disables every Fuse, Recloser and Relay, so the solve shows no fault clearing and no protection coordination. Under `operate`, the tables of a solve in which a device opened leave out the demand of the loads behind it, and the `[WARN]` line is the only sign.
+- `protection_devices: hold` acts on every solve of the deploy, the storage view solve and the EV base solve included, so the battery schedules are planned with every load supplied.
+- On Windows a long `runs_root` can push the names of the monitor exports past the path limit of 260 characters (https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation). The deploy then stops with "Expected monitor export CSV(s) not found" and does not name the path.
 - Under `storage_rule: simple` or `tuned` with `storage_view: feeder`, the live storage controller watches the first head only after a new feeder is built.
 - Under `storage_rule: simple` or `tuned` with `storage_view: transformer` or `building`, each storage controller watches its transformer or line by name. When network growth adds parallel units to that transformer or second circuits to that line, the controller sees the flow of the original element only, and no `[WARN]` line says so.
 - Phase rebalancing balances the head at one step, its peak step.

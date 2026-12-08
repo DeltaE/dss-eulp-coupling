@@ -304,8 +304,9 @@ network_growth:
   # the bound, the peak and its step, and nothing is built in that round. The bound also
   # holds for the items of carry_forward and planned.
   # ASSUMPTION: 10 circuits or units. It is a backstop: a peak that calls for more
-  # parallel equipment than this comes from a solve that went wrong and is no plan. The
-  # largest count a balanced solve asked for in testing was 4 circuits.
+  # parallel equipment than this comes from a solve that went wrong and is no plan.
+  # Equipment in parallel beyond a handful of units on one element is not a planning
+  # choice.
   max_item_count: 10
   # The SMART-DS feeder folders whose LineCodes and transformer ratings a step may use:
   # region (every feeder folder under the folder that holds the topology's substation
