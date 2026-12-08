@@ -270,6 +270,17 @@ Load growth (growth_years above 0 in growth.yaml)
   or changed the element). Every limit still over after the last round is one [WARN]
   line; the exit code stays 0.
 
+Baseline review (baseline_review in growth.yaml, baseline_review.py)
+- The key baseline_review of scenario_assignments.json ({band: [low, high], max_rounds})
+  marks the no-adoption circuit of a feeder, which baseline_review.py prepares and runs
+  in Phase 7b: no EV, PV or storage host and no growth key, with growth on or off. The
+  deploy then writes the loading tables and planning_limits.csv with that band, without
+  a growth plan (no new element, no growth_blocks.csv), and runs the as-needed rounds of
+  network growth with the steps and values of network_growth, that band and max_rounds,
+  and no planned round. It also writes baseline_review_express.json, the express value
+  of the rounds (the LineCode and rating of a new feeder), which baseline_review.py reads
+  to build the same items on the circuit folders. Without that key nothing of this runs.
+
 Outputs
 - ModifiedCircuitData/: copied and edited .dss files, LoadShapes_EV.dss, Storage.dss,
   PVSystems.dss, LoadShapes_PV.dss and the monitor CSVs OpenDSS exports.
@@ -579,7 +590,10 @@ print(f"[OK] Loaded scenario assignments: {ASSIGN_PATH}")
 GROWTH = ASSIGN.get("growth")
 GROWTH_SETTINGS = growth_settings(load_growth())
 GROWTH_PLAN = None
-if growth_on(GROWTH_SETTINGS) != (GROWTH is not None):
+# Baseline review: baseline_review.py writes the key baseline_review for the no-adoption
+# circuit of a feeder ({band, max_rounds}). REVIEW is None in every other circuit folder.
+REVIEW = ASSIGN.get("baseline_review")
+if REVIEW is None and growth_on(GROWTH_SETTINGS) != (GROWTH is not None):
     print(f"[FAIL] growth_years is {GROWTH_SETTINGS['growth_years']} but {ASSIGN_PATH} "
           f"{'holds no' if GROWTH is None else 'holds a'} growth key. Run Phase 7b again.")
     sys.exit(1)
@@ -951,7 +965,8 @@ def simulated_day(feeder, season):
         if not m_mix or m_mix.group(1) not in mixes:
             print(f"[FAIL] No mix for circuit folder {CIRCUIT_FOLDER} in {mixes_path}.")
             sys.exit(1)
-        if uses_mix_days(PEAK_DAY_RULE, is_baseline_only(mixes[m_mix.group(1)]["shares"]), GROWTH is not None):
+        if uses_mix_days(PEAK_DAY_RULE, is_baseline_only(mixes[m_mix.group(1)]["shares"]),
+                         GROWTH is not None or (REVIEW is not None and growth_on(GROWTH_SETTINGS))):
             mix_name = m_mix.group(1)
             peak_days_path = os.path.join(CFG["work_root"], "mix_days",
                                           f"{CFG['state']}_circuit_days.csv")
@@ -1788,7 +1803,7 @@ write_lines(os.path.join(OUT_DIR, LV_MONITORS_FILE), monitor_lines(LV_LOADS))
 
 # Load growth: one loading Monitor per enabled Line and per Transformer (planning_limits.py)
 LOADING_MONITORS_FILE = "Monitors_Loading.dss"
-if GROWTH is not None:
+if GROWTH is not None or REVIEW is not None:
     # every New Line and New Transformer statement of the copied .dss files, whatever file holds it
     LOADING_NET = network_growth.read_network(
         "\n".join(read_text(os.path.join(OUT_DIR, fn)) for fn in sorted(dss_files)))
@@ -2484,7 +2499,7 @@ if n_storage > 0 and STORAGE_ORDER != "before_cars":
 if master_dss_path:
     ensure_redirects_before_solve(master_dss_path)
     add_redirect_before_solve(master_dss_path, LV_MONITORS_FILE)
-    if GROWTH is not None:
+    if GROWTH is not None or REVIEW is not None:
         add_redirect_before_solve(master_dss_path, LOADING_MONITORS_FILE)
     if n_storage > 0:
         add_redirect_before_solve(master_dss_path, None, f"Set MaxControlIter={STORAGE_MAX_CONTROL_ITER}\n")
@@ -2497,7 +2512,7 @@ if master_dss_path:
     )
 
 # ---------------- Tables of a solve; the rounds of network growth ----------------
-NETWORK_GROWTH_ON = GROWTH is not None and network_growth_on(GROWTH_SETTINGS)
+NETWORK_GROWTH_ON = (GROWTH is not None and network_growth_on(GROWTH_SETTINGS)) or REVIEW is not None
 HEAD_COLUMNS = ["head", "line", "linecode", "normamps", "rating_kva", "peak_kva", "kva_percent", "kva_step",
                 "kva_date", "peak_phase_amps", "phase_percent", "phase_step", "phase_date", "amps_1", "amps_2",
                 "amps_3"]
@@ -2556,7 +2571,8 @@ def write_planning_tables(circuit, lv_frame):
     else:
         pl_month, pl_day = simulated_day(CIRCUIT_NAME, (ASSIGN.get("season") or "").lower())
         pl_dates = [datetime.date(WINDOW_YEAR, pl_month, pl_day).isoformat()]
-    pl_units = GROWTH_PLAN["feeders"][CIRCUIT_NAME]["units"]
+    # the baseline review solves the circuit of the data year: no new element, no block
+    pl_units = GROWTH_PLAN["feeders"][CIRCUIT_NAME]["units"] if GROWTH is not None else []
     pl_new = {kind: [re.match(r"(?i)^\s*new\s+\w+\.(\S+)", text).group(1)
                      for unit in pl_units for text in unit[kind]] for kind in ("lines", "transformers")}
     line_peaks, tr_peaks = planning_limits.read_loading(circuit, LINE_MONITORS, TR_MONITORS)
@@ -2566,7 +2582,8 @@ def write_planning_tables(circuit, lv_frame):
     pd.DataFrame(pl_trs, columns=TRANSFORMER_COLUMNS).to_csv(
         os.path.join(OUT_DIR, "loading_transformers.csv"), index=False)
     pl_limits = GROWTH_SETTINGS["planning_limits"]
-    pl_low, pl_high = planning_band(GROWTH_SETTINGS, CFG)
+    pl_low, pl_high = planning_band(GROWTH_SETTINGS, CFG) if REVIEW is None else \
+        (float(REVIEW["band"][0]), float(REVIEW["band"][1]))
     # The heads: the line of Monitor m1 and of every Monitor h<k>m1, from their exports
     heads = planning_limits.head_lines(read_text(master_dss_path))
     exports = {k: tuple(pd.read_csv(os.path.join(OUT_DIR, f"{get_circuit_name(master_dss_path)}_Mon_{name}_1.csv"))
@@ -2576,15 +2593,16 @@ def write_planning_tables(circuit, lv_frame):
     pl_rows = planning_limits.voltage_rows(lv_frame, pl_low, pl_high, pl_dates) \
         + planning_limits.limit_rows(pl_lines, pl_trs, pl_heads, pl_limits, pl_dates)
     pd.DataFrame(pl_rows).to_csv(os.path.join(OUT_DIR, "planning_limits.csv"), index=False)
-    with open(os.path.join(CFG["work_root"], "growth", "growth_blocks.csv"), newline="", encoding="utf-8") as f:
-        pl_reader = csv.DictReader(f)
-        pl_block_columns = list(pl_reader.fieldnames)
-        pl_blocks = [r for r in pl_reader if r["Feeder"] == CIRCUIT_NAME]
-    pd.DataFrame(planning_limits.block_rows(pl_blocks, pl_units, LOADING_NET, lv_frame, pl_lines, pl_low,
-                                            pl_high, pl_limits["line_limit_percent"]),
-                 columns=pl_block_columns + ["v_pu_min", "v_pu_min_load", "v_pu_max", "path_worst_percent",
-                                             "path_worst_line", "voltage_outside", "path_over"]).to_csv(
-        os.path.join(OUT_DIR, "growth_blocks.csv"), index=False)
+    if GROWTH is not None:
+        with open(os.path.join(CFG["work_root"], "growth", "growth_blocks.csv"), newline="", encoding="utf-8") as f:
+            pl_reader = csv.DictReader(f)
+            pl_block_columns = list(pl_reader.fieldnames)
+            pl_blocks = [r for r in pl_reader if r["Feeder"] == CIRCUIT_NAME]
+        pd.DataFrame(planning_limits.block_rows(pl_blocks, pl_units, LOADING_NET, lv_frame, pl_lines, pl_low,
+                                                pl_high, pl_limits["line_limit_percent"]),
+                     columns=pl_block_columns + ["v_pu_min", "v_pu_min_load", "v_pu_max", "path_worst_percent",
+                                                 "path_worst_line", "voltage_outside", "path_over"]).to_csv(
+            os.path.join(OUT_DIR, "growth_blocks.csv"), index=False)
     tables = {"lines": pl_lines, "transformers": pl_trs, "heads": pl_heads, "rows": pl_rows}
     if NETWORK_GROWTH_ON:
         currents = planning_limits.read_phase_currents(circuit, LINE_MONITORS,
@@ -2619,6 +2637,10 @@ def network_growth_rounds(tables):
     ng_start = time.time()
     ng, limits = GROWTH_SETTINGS["network_growth"], GROWTH_SETTINGS["planning_limits"]
     low = planning_band(GROWTH_SETTINGS, CFG)[0]
+    if REVIEW is not None:
+        # the baseline review: the as-needed rounds with its own band and max_rounds
+        ng = dict(ng, mode="as_needed", max_rounds=int(REVIEW["max_rounds"]))
+        low = float(REVIEW["band"][0])
     catalog_path = os.path.join(CFG["work_root"], "growth", network_growth.CATALOG_FILE)
     catalog = json.loads(read_text(catalog_path)) if os.path.isfile(catalog_path) else {"feeders": {}}
     if CIRCUIT_NAME not in catalog["feeders"]:
@@ -2627,7 +2649,8 @@ def network_growth_rounds(tables):
         sys.exit(1)
     catalog, substation = catalog["feeders"][CIRCUIT_NAME], catalog["substation"]
     mix = re.match(r"^.*_circuit_\d+_(.+)$", CIRCUIT_FOLDER).group(1)
-    planned = network_growth.items_for(network_growth_items(GROWTH_SETTINGS), CIRCUIT_NAME, mix)
+    planned = network_growth.items_for(network_growth_items(GROWTH_SETTINGS), CIRCUIT_NAME, mix) \
+        if REVIEW is None else []  # the baseline review has no planned round
     # every express line takes the LineCode the head line has in round 0; on a head
     # regulator, under new_feeder_regulator copy or none, that of the line that leaves it
     # (network_growth.regulator_express); under skip none, and no new feeder is built on
@@ -2643,6 +2666,8 @@ def network_growth_rounds(tables):
         if express is None:
             print(f"[WARN] network growth: head 1 ({tables['heads'][0]['line']}) is no regulator with a rated "
                   f"three-phase line leaving it; no new feeder is built on this circuit.")
+    if REVIEW is not None:  # baseline_review.py builds the items on the circuit folders with it
+        write_text(os.path.join(OUT_DIR, "baseline_review_express.json"), json.dumps(express))
     state = network_growth.new_state()
     circuit_name = get_circuit_name(master_dss_path)
     last_dir = os.path.join(OUT_DIR, "_last_solve")
@@ -2818,7 +2843,7 @@ if COMPILE_CIRCUIT and master_dss_path:
     # Voltage at every load, read from the monitors through the engine
     if converged:
         lv_frame = write_load_voltages(DSScircuit)
-        if GROWTH is not None:
+        if GROWTH is not None or REVIEW is not None:
             # Load growth: the loading tables and the planning limits of the grown circuit
             planning_tables = write_planning_tables(DSScircuit, lv_frame)
             if NETWORK_GROWTH_ON:

@@ -41,6 +41,9 @@ Created on Tue Nov 11 20:35:25 2025
 # quantities) and network_growth_built.yaml (the items of every circuit folder, in the format
 # network_growth.carry_forward reads). The ModifiedCircuitData/round_<round>/ folders the
 # deploy keeps are left out of every count.
+# With the baseline review on (baseline_review.mode as_needed in growth.yaml) the heads are
+# read in the same way, with growth on or off, so the data rows hold the sum over the heads
+# of the reviewed network.
 
 import json
 import os
@@ -54,6 +57,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from pipeline_utils import STEPS_PER_DAY, WINDOW_DAYS_FILE, resolve_work_path
 from pipeline_utils import growth_on, growth_settings, load_config, load_growth, resolve_config_path
 from pipeline_utils import network_growth_on
+from baseline_review import review_on
 
 def _read_dss_text(path: Path) -> str:
     try:
@@ -345,10 +349,11 @@ if __name__ == "__main__":
     # Load growth (growth.yaml): with growth on, the planning limits of every circuit
     GROWTH = growth_settings(load_growth())
     NETWORK_GROWTH = network_growth_on(GROWTH)  # the tables and totals of network growth
+    REVIEW = review_on(GROWTH)  # the baseline review may add a head to every circuit folder
     growth_summary_rows, growth_built_items = [], []
     mix_power = {}  # {mix: [(circuit folder, head kW per step, head kvar per step)]}
     mix_windows = {}  # {mix: [the dates of each circuit's window]}, in the order of mix_power
-    if growth_on(GROWTH):
+    if growth_on(GROWTH) or REVIEW:
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '7_circuit_instantiation'))
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '7_circuit_instantiation',
                                         'deployer_modules'))
@@ -459,6 +464,9 @@ if __name__ == "__main__":
             else:
                 circuit_dates = [d for d in limits_frame["worst_date"].dropna().astype(str) if d][:1]
         heads = [(1, "")]
+        if REVIEW:
+            # Baseline review: a new feeder of the review is a head of every circuit folder
+            heads = planning_limits.head_lines(_read_dss_text(_find_dss_file(dss_files, "Master.dss")))
         if NETWORK_GROWTH:
             # Network growth: the heads of the circuit and what the deploy built in it
             rounds_path = mcd / "network_growth_rounds.csv"

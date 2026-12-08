@@ -137,6 +137,9 @@ mix_days:
   steps:
     - cmd: "{python} instantiate_circuits.py"
       cwd: 7_circuit_instantiation
+    # Baseline review (baseline_review in configs/growth.yaml). Under mode "off" it prints
+    # one line and writes nothing.
+    - cmd: "{python} baseline_review.py"
 
 "7c":
   steps:

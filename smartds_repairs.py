@@ -65,8 +65,9 @@ its Transformers.dss, and phase growth writes those transformers and the vreg, b
 ptratio of its first RegControl into the catalog of network growth
 (network_growth.substation_record). A folder without a Transformer with a kVA stops every
 run with [FAIL]. A folder without a RegControl with vreg, band and ptratio stops the run
-when a setting needs it (regcontrol_need) and prints one [WARN] line otherwise. A folder
-with both prints one line.
+when a setting needs it (regcontrol_need: network growth or the baseline review, with a
+step that reads it) and prints one [WARN] line otherwise. A folder with both prints one
+line.
 """
 import argparse
 import csv
@@ -83,6 +84,7 @@ sys.path.append(str(REPO_ROOT / "7_circuit_instantiation"))  # heating_split, fo
 from ev_control import _PROP_RE, _array, _bus
 from pipeline_utils import load_config, load_feeder_registry, resolve_config_path, smartds_repairs_on
 from pipeline_utils import growth_settings, load_growth, network_growth_on
+from baseline_review import review_on
 
 # ASSUMPTION: basekV and the transformer voltage are compared at 2 decimals, because the
 # release writes a line-to-neutral rating with 3 decimals (14.434 kV for a 25 kV system
@@ -589,12 +591,12 @@ def case_feeders(cfg):
 
 def regcontrol_need(g):
     """The setting of the checked growth settings g that makes the run read the RegControl
-    of the substation folder, as text, or None when no setting does. Network growth reads
-    it (growth on and network_growth.mode other than "off") with regulator in
-    network_growth.steps, or with new_feeder in the steps under new_feeder_regulator
-    copy."""
+    of the substation folder, as text, or None when no setting does. Network growth
+    (growth on and network_growth.mode other than "off") and the baseline review
+    (baseline_review.mode as_needed) read it with regulator in network_growth.steps, or
+    with new_feeder in the steps under new_feeder_regulator copy."""
     ng = g["network_growth"]
-    if not network_growth_on(g):
+    if not (network_growth_on(g) or review_on(g)):
         return None
     if "regulator" in ng["steps"]:
         return "network_growth.steps holds regulator"

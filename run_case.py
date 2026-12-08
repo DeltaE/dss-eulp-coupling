@@ -57,6 +57,7 @@ from pipeline_utils import (SETTINGS_ENV, check_settings_dir, merge_settings, re
 from pipeline_utils import GIVEN_DAYS_FILE, read_given_days, uses_mix_days
 from pipeline_utils import horizon_days
 from pipeline_utils import growth_on, growth_settings, load_growth
+import baseline_review
 
 
 def _load_yaml(path: Path) -> dict:
@@ -434,7 +435,14 @@ def main() -> None:
     horizon_days(pipeline_config)
     # growth.yaml (load growth over planning years): a bad value in any key stops here
     # before any phase runs. growth_years 0, the default, is growth off.
-    resolved["growth_on"] = growth_on(growth_settings(load_growth(settings), resolved["topology_id"]))
+    growth = growth_settings(load_growth(settings), resolved["topology_id"])
+    resolved["growth_on"] = growth_on(growth)
+    # baseline_review in growth.yaml: a bad value stops here, and so does a review without
+    # a mix with 100 % baseline heating, whose circuit folder gives the review its window.
+    if baseline_review.review_on(growth) and baseline_review.baseline_mix(load_mixes(resolved["mixes_file"])) is None:
+        print(f"[FAIL] baseline_review.mode is as_needed but {resolved['mixes_file']} holds no mix with 100 % "
+              f"baseline heating; the review solves the window of such a mix.")
+        sys.exit(1)
     phases =_load_yaml(CONFIG_DIR / "phases.yaml")
     seasons = [args.season] if args.season else resolved["seasons"]
     phase_ids = [args.phase] if args.phase else resolved["phase_order"]
