@@ -22,6 +22,14 @@ and, for reading load voltages (load_voltage.py) and line ratings:
     DSScircuit.Loads (AllNames, Name, kV, IsDelta)
     DSScircuit.Monitors (Name, SampleCount, Header, Channel(i))
 
+and, for the stepped solve (solve_steps.py):
+
+    DSScircuit.Solution.Iterations, DSScircuit.Solution.ControlIterations
+    DSScircuit.TotalPower, DSScircuit.Losses
+    DSScircuit.AllElementNames, DSScircuit.AllElementLosses
+    DSScircuit.FirstPCElement(), DSScircuit.NextPCElement()
+    DSScircuit.Solution.EventLog, DSScircuit.AllNodeNames, DSScircuit.AllBusVmagPu
+
 Windows keeps the real comtypes COM object (behaviour unchanged). Any other
 platform gets a thin adapter over opendssdirect. Select with sys.platform,
 override with the DSS_BACKEND=com|direct env var for cross-platform testing.
@@ -71,6 +79,18 @@ class _DirectSolution:
     @property
     def Converged(self):
         return bool(self._dss.Solution.Converged())
+
+    @property
+    def Iterations(self):
+        return self._dss.Solution.Iterations()
+
+    @property
+    def ControlIterations(self):
+        return self._dss.Solution.ControlIterations()
+
+    @property
+    def EventLog(self):
+        return self._dss.Solution.EventLog()
 
     @property
     def Mode(self):
@@ -190,6 +210,37 @@ class _DirectCircuit:
 
     def SetActiveBus(self, name):
         return self._dss.Circuit.SetActiveBus(name)
+
+    @property
+    def TotalPower(self):
+        return self._dss.Circuit.TotalPower()
+
+    @property
+    def Losses(self):
+        return self._dss.Circuit.Losses()
+
+    @property
+    def AllElementNames(self):
+        return self._dss.Circuit.AllElementNames()
+
+    @property
+    def AllElementLosses(self):
+        return self._dss.Circuit.AllElementLosses()
+
+    @property
+    def AllNodeNames(self):
+        return self._dss.Circuit.AllNodeNames()
+
+    @property
+    def AllBusVmagPu(self):
+        # opendssdirect names it AllBusMagPu
+        return self._dss.Circuit.AllBusMagPu()
+
+    def FirstPCElement(self):
+        return self._dss.Circuit.FirstPCElement()
+
+    def NextPCElement(self):
+        return self._dss.Circuit.NextPCElement()
 
 
 class _DirectEngine:

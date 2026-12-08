@@ -16,7 +16,8 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "7_circuit_instantiation", "deployer_modules"))
 
-from dss_engine import create_dss_engine  # noqa: E402
+from dss_engine import _DirectCircuit, create_dss_engine  # noqa: E402
+import solve_steps  # noqa: E402
 
 
 def _build_and_solve(circuit_name="smoketest"):
@@ -64,6 +65,59 @@ def test_result_reads_back_element_property():
     _, text, _ = _build_and_solve(circuit_name="smoketest2")
     text.Command = "? Load.l1.kW"
     assert text.Result.strip() == "100"
+
+
+class _Calls:
+    """A stand-in for one opendssdirect module: every name is a function that returns
+    the value set for it."""
+
+    def __init__(self, **values):
+        self._values = values
+
+    def __getattr__(self, name):
+        if name.startswith("_") or name not in self._values:
+            raise AttributeError(name)
+        value = self._values[name]
+        return value if callable(value) else (lambda *a: value)
+
+
+def test_direct_adapter_gives_what_the_stepped_solve_reads():
+    """The opendssdirect adapter exposes the properties solve_steps.read_step reads, as
+    values and not as bound methods. A hand-made module stands in for opendssdirect, so
+    the test runs on every platform."""
+    names = ["Vsource.source", "Line.l1", "Load.a", "PVSystem.pv"]
+    active = {"i": 0}
+
+    def first():
+        active["i"] = 2
+        return 1
+
+    def nxt():
+        active["i"] += 1
+        return 0 if active["i"] >= len(names) else 1
+
+    class _Fake:
+        Solution = _Calls(Converged=1, Iterations=7, ControlIterations=2, Mode=1, Number=1, StepSize=900.0,
+                          EventLog=["Hour=0, Sec=900, ControlIter=1, Element=Fuse.f1, Action=PHASE 1 BLOWN"])
+        Circuit = _Calls(TotalPower=[-95.0, -10.0], Losses=[5000.0, 100.0], AllElementNames=names,
+                         AllElementLosses=[0.0, 0.0, 5.0, 0.1, 100.0, 9.0, -10.0, 0.0],
+                         FirstPCElement=first, NextPCElement=nxt, AllNodeNames=["a.1", "a.2"],
+                         AllBusMagPu=[1.0, 0.0])
+        CktElement = _Calls(Name=lambda: names[active["i"]])
+        Monitors = Loads = Bus = _Calls()
+    circuit = _DirectCircuit(_Fake)
+    assert circuit.Solution.Iterations == 7 and circuit.Solution.ControlIterations == 2
+    assert circuit.TotalPower == [-95.0, -10.0] and circuit.Losses == [5000.0, 100.0]
+    assert circuit.AllElementNames == names and len(circuit.AllElementLosses) == 8
+    index, loads = solve_steps._pc_index(circuit)
+    assert index == [2, 3] and loads == [True, False]
+    row = solve_steps.read_step(circuit, 1, index, loads)
+    assert row["converged"] == 1 and row["iterations"] == 7 and row["control_iterations"] == 2
+    assert row["source_kw"] == 95.0 and row["losses_kw"] == 5.0
+    assert row["load_kw"] == 100.0 and row["other_kw"] == -10.0 and row["gap_kw"] == 0.0
+    # what the reading of protection devices takes: the event log and the node voltages
+    assert solve_steps.operated(circuit.Solution.EventLog, {}, 900.0)[0]["step"] == 1
+    assert circuit.AllNodeNames == ["a.1", "a.2"] and circuit.AllBusVmagPu == [1.0, 0.0]
 
 
 def test_backend_override_rejects_unknown_value():

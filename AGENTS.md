@@ -51,7 +51,9 @@ outside the repository.
 
 - Minimal diffs. Change only what the task names. No reformatting and no
   unrequested refactoring.
-- No hash or checksum verification in pipeline code.
+- No hash or checksum verification in pipeline code. The one exception is
+  `prepare_data.py`, a setup step outside `--all`: it checks each
+  third-party file against the hash that `configs/data_manifest.yaml` holds for it.
 - No new tracked files unless the task asks for them.
 - Never delete. Tracked files removed from `main` stay on the branch
   `archive/pre-v1.0.0` and in history. Untracked files move to the archive

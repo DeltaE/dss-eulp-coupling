@@ -706,6 +706,40 @@ def _groups_of(rows, key):
     return out
 
 
+def item_bound(ng):
+    """network_growth.max_item_count: the largest count of circuits or units one item may
+    ask for, a whole number above 0, or None (the key empty or absent: no bound). Any
+    other value raises NetworkGrowthError."""
+    bound = ng.get("max_item_count")
+    if bound is None:
+        return None
+    if isinstance(bound, bool) or not isinstance(bound, (int, float)) or bound != int(bound) or bound < 1:
+        raise NetworkGrowthError(f"network_growth.max_item_count in growth.yaml is {bound!r}; expected a whole "
+                                 f"number above 0, or null")
+    return int(bound)
+
+
+def _over_bound(kind, element, count, noun, bound, peak=None, unit="", step=None):
+    """Raise NetworkGrowthError when count is above bound (None: no bound). The message
+    names the element, the count, the bound, the peak and its step."""
+    if bound is None or count <= bound:
+        return
+    cause = f"peak {peak:.6g} {unit} at step {step}" if peak is not None else "a planned item, no peak"
+    raise NetworkGrowthError(f"{kind} {element} asks for {count} {noun}, above network_growth.max_item_count "
+                             f"{bound} ({cause}); nothing is built in this round")
+
+
+def bound_planned(items, bound):
+    """The bound on the items of carry_forward and planned: a reconductor item with more
+    circuits, or a service_transformer item with more units, than bound raises
+    NetworkGrowthError."""
+    for item in items:
+        if item.get("step") == "reconductor":
+            _over_bound("line", item.get("line"), int(item.get("circuits") or 0), "circuits", bound)
+        elif item.get("step") == "service_transformer":
+            _over_bound("transformer", item.get("transformer"), int(item.get("units") or 0), "units", bound)
+
+
 def reconductor_items(net, groups, line_rows, catalog, ng, limits):
     """The lines to rebuild, as items {step, line, linecode, circuits}: every line over
     its limit and every head over its limit. For a line with peak current I (its largest
@@ -717,7 +751,8 @@ def reconductor_items(net, groups, line_rows, catalog, ng, limits):
     The line takes the largest code available to it (its own when none is larger) and n
     circuits in all, n = ceil(I / (normamps x sizing_percent / 100)), the added ones
     named <line>_ng<j>. A line that already has second circuits is taken with them: I is
-    the largest of their currents for the choice of a code, and their sum for n."""
+    the largest of their currents for the choice of a code, and their sum for n. An n
+    above max_item_count (item_bound) raises NetworkGrowthError."""
     limit, sizing = limits["line_limit_percent"], ng["sizing_percent"] / 100.0
     over = {r["line"].lower() for r in lines_over(line_rows, limit)}
     for g in groups:
@@ -739,6 +774,8 @@ def reconductor_items(net, groups, line_rows, catalog, ng, limits):
         else:
             code = larger[-1] if larger else {"linecode": net["line_of"][base]["text_code"], "normamps": row["normamps"]}
             circuits = max(len(members), int(math.ceil(total / (code["normamps"] * sizing))))
+            _over_bound("line", row["line"], circuits, "circuits", item_bound(ng), peak, "A",
+                        max(members, key=lambda r: r["peak_amps"]).get("peak_step"))
         if code["linecode"].lower() == row["linecode"] and circuits == len(members):
             continue
         items.append({"step": "reconductor", "line": row["line"], "linecode": code["linecode"], "circuits": circuits,
@@ -756,7 +793,7 @@ def transformer_items(net, transformer_rows, catalog, ng, limits):
     in all, n = ceil(S / (kVA x sizing_percent / 100)), the added ones named
     <transformer>_ng<j>. A transformer that already has parallel units is taken with
     them: S is the largest of their peaks for the choice of a rating, and their sum for
-    n."""
+    n. An n above max_item_count (item_bound) raises NetworkGrowthError."""
     limit, sizing = limits["transformer_limit_percent"], ng["sizing_percent"] / 100.0
     over = {r["transformer"].lower() for r in transformers_over(transformer_rows, limit)}
     items = []
@@ -777,6 +814,8 @@ def transformer_items(net, transformer_rows, catalog, ng, limits):
         else:
             kva = larger[-1] if larger else row["kva"]
             units = max(len(members), int(math.ceil(total / (kva * sizing))))
+            _over_bound("transformer", row["transformer"], units, "units", item_bound(ng), peak, "kVA",
+                        max(members, key=lambda r: r["peak_kva"]).get("peak_step"))
         if kva == row["kva"] and units == len(members):
             continue
         items.append({"step": "service_transformer", "transformer": row["transformer"], "kva": kva, "units": units,

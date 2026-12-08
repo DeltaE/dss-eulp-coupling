@@ -18,8 +18,19 @@ they agree (sorted matched ids + tolerance, per source file) before writing.
 The two methods are algebraically identical for non-negative reference peaks; the only
 possible divergence is floating-point rounding at an exact tolerance-bucket boundary,
 which CROSS_CHECK will catch. The "exact" method is the safe default.
+
+matching_basis in pipeline_config.yaml sets what is compared:
+  - monthly_peak (the default): the monthly peaks of a load shape against the monthly
+    peaks of a commercial building, and its winter and summer peaks against those of a
+    home, as described above.
+  - annual_energy: the annual energy of a load shape against the annual electricity of
+    a building, one constraint per load shape. The annual energy of a load shape is the
+    sum over the months of Monthly_Average (kW) times the hours of that month in the
+    year of the load data (annual_energy_refs). The tolerances, match_extended, the two
+    methods with their cross-check, the state filter and the output files stay the same.
 """
 
+import calendar
 import os
 import sys
 import time
@@ -33,6 +44,16 @@ CROSS_CHECK = True       # run both methods and assert agreement before writing
 
 COM_TOLERANCES = list(range(5, 55, 5))    # 5..50  (original commercial range)
 RES_TOLERANCES = list(range(5, 100, 5))   # 5..95  (original residential range)
+
+MATCHING_BASES = ("monthly_peak", "annual_energy")
+# The annual electricity of a building, kWh, in the Phase 1 metadata. Units from the data
+# dictionaries of the releases of eulp_release:
+# https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2024/comstock_amy2018_release_1/data_dictionary.tsv
+# (out.electricity.total.energy_consumption, units kwh) and
+# https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2024/resstock_tmy3_release_2/data_dictionary.tsv
+# (out.electricity.total.energy_consumption.kwh, units kWh).
+ANNUAL_KWH_COL = {"com": "out.electricity.total.energy_consumption",
+                  "res": "out.electricity.total.energy_consumption.kwh"}
 
 WINTER_MONTHS = [12, 1, 2]
 SUMMER_MONTHS = [6, 7, 8]
@@ -149,7 +170,61 @@ def _pivot_refs(df_matches, kind):
     return pivot.index.to_numpy(), pivot.to_numpy(dtype=float)
 
 
-def match_commercial(df_matches, df_com, method):
+def matching_basis(cfg):
+    """matching_basis of the loaded pipeline_config.yaml, one of MATCHING_BASES. A
+    missing or unknown value prints [FAIL] and exits 1."""
+    value = cfg.get("matching_basis")
+    if value not in MATCHING_BASES:
+        print(f"[FAIL] matching_basis in pipeline_config.yaml is {value!r}; expected one of "
+              f"{', '.join(MATCHING_BASES)}.")
+        sys.exit(1)
+    return value
+
+
+def annual_energy_refs(df_matches, kind, year):
+    """(source_files, annual kWh (n,)) of the load shapes of one type: the sum over the
+    months of Monthly_Average (kW) times the hours of that month in year.
+
+    ASSUMPTION: a load shape that lacks a month takes the sum over the months it has,
+    with one printed line; the monthly peak basis leaves such a month out in the same
+    way. Its reference is then below its annual energy by that month.
+    """
+    sub = df_matches[df_matches["Type"] == kind]
+    pivot = sub.pivot(index="Source_File", columns="Month", values="Monthly_Average")
+    pivot = pivot.reindex(columns=range(1, 13))
+    hours = np.array([24.0 * calendar.monthrange(year, m)[1] for m in range(1, 13)])
+    values = pivot.to_numpy(dtype=float)
+    for sf, row in zip(pivot.index, values):
+        lacking = [m for m in range(1, 13) if np.isnan(row[m - 1])]
+        if lacking:
+            print(f"[phase3] {sf}: no Monthly_Average for month(s) {lacking}; its annual energy is the sum "
+                  f"over the other months")
+    return pivot.index.to_numpy(), np.nansum(values * hours[np.newaxis, :], axis=1)
+
+
+def match_annual_energy(df_matches, df_bldg, kind, tolerances, method, year):
+    """The match rows of one sector under matching_basis annual_energy: a building
+    matches a load shape at tolerance T when its annual electricity (ANNUAL_KWH_COL) is
+    within T percent of the load shape's annual energy."""
+    src_files, ref_kwh = annual_energy_refs(df_matches, kind, year)
+    states = sorted(df_bldg["State"].unique().tolist())
+
+    out = []
+    for st in states:
+        sub = df_bldg[df_bldg["State"] == st]
+        B = sub[[ANNUAL_KWH_COL[kind]]].to_numpy(dtype=float)   # (n, 1)
+        ids = sub["bldg_id"].to_numpy()
+        for i, sf in enumerate(src_files):
+            matched, best_T = match_extended(ref_kwh[i:i + 1], B, ids, tolerances, method,
+                                             f"{sf} {st} ({method}, annual energy)")
+            out.append({"Source_File": sf, "State": st,
+                        "Matched_Buildings": matched, "Tolerance": best_T})
+    return out
+
+
+def match_commercial(df_matches, df_com, method, basis="monthly_peak", year=None):
+    if basis == "annual_energy":
+        return match_annual_energy(df_matches, df_com, "com", COM_TOLERANCES, method, year)
     src_files, ref_all = _pivot_refs(df_matches, "com")
     com_cols = [MONTH_TO_PEAK_COL_COM[m] for m in range(1, 13)]
     states = sorted(df_com["State"].unique().tolist())
@@ -169,7 +244,9 @@ def match_commercial(df_matches, df_com, method):
     return out
 
 
-def match_residential(df_matches, df_res, method):
+def match_residential(df_matches, df_res, method, basis="monthly_peak", year=None):
+    if basis == "annual_energy":
+        return match_annual_energy(df_matches, df_res, "res", RES_TOLERANCES, method, year)
     src_files, ref_all = _pivot_refs(df_matches, "res")
     states = sorted(df_res["State"].unique().tolist())
 
@@ -213,11 +290,14 @@ def _assert_agree(rows_a, rows_b, label):
 # =============================================================================
 def main():
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-    from pipeline_utils import load_config, resolve_work_path
+    from pipeline_utils import WINDOW_YEAR, load_config, resolve_work_path
 
     start = time.time()
     cfg = load_config()
     state = cfg["state"]
+    basis = matching_basis(cfg)
+    if basis != "monthly_peak":
+        print(f"[phase3] matching_basis: {basis} (hours of the months of {WINDOW_YEAR})")
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.abspath(os.path.join(script_dir, ".."))
@@ -239,13 +319,13 @@ def main():
 
     if CROSS_CHECK:
         t = time.time()
-        com_exact = match_commercial(df_matches, df_com, "exact")
-        res_exact = match_residential(df_matches, df_res, "exact")
+        com_exact = match_commercial(df_matches, df_com, "exact", basis, WINDOW_YEAR)
+        res_exact = match_residential(df_matches, df_res, "exact", basis, WINDOW_YEAR)
         print(f"[exact] matching: {time.time() - t:.3f}s")
 
         t = time.time()
-        com_fast = match_commercial(df_matches, df_com, "fast")
-        res_fast = match_residential(df_matches, df_res, "fast")
+        com_fast = match_commercial(df_matches, df_com, "fast", basis, WINDOW_YEAR)
+        res_fast = match_residential(df_matches, df_res, "fast", basis, WINDOW_YEAR)
         print(f"[fast ] matching: {time.time() - t:.3f}s")
 
         n = _assert_agree(com_exact, com_fast, "commercial")
@@ -254,8 +334,8 @@ def main():
         com_rows = com_exact if MATCH_METHOD == "exact" else com_fast
         res_rows = res_exact if MATCH_METHOD == "exact" else res_fast
     else:
-        com_rows = match_commercial(df_matches, df_com, MATCH_METHOD)
-        res_rows = match_residential(df_matches, df_res, MATCH_METHOD)
+        com_rows = match_commercial(df_matches, df_com, MATCH_METHOD, basis, WINDOW_YEAR)
+        res_rows = match_residential(df_matches, df_res, MATCH_METHOD, basis, WINDOW_YEAR)
 
     # The columns of a match row; a sector with no load shape writes this header and no rows.
     match_columns = ["Source_File", "State", "Matched_Buildings", "Tolerance"]

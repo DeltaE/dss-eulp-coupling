@@ -11,6 +11,22 @@ quota:
   residential_order: auto
   commercial_order: auto
 
+# What Phase 3 compares when it matches a SMART-DS load shape to the donor's buildings.
+# monthly_peak (the default): the twelve monthly peaks of a commercial load shape against
+# those of a building, and the winter and summer peaks of a residential one, within the
+# tolerance steps of Phase 3.
+# annual_energy: the annual energy of the load shape against the annual electricity of the
+# building, within the same tolerance steps. The annual energy of a load shape is the sum
+# over the months of its mean kW times the hours of that month in 2018, the year of the
+# SMART-DS load data. The building value is the annual electricity column of the EULP
+# metadata, in kWh:
+# https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2024/comstock_amy2018_release_1/data_dictionary.tsv
+# Every other filter and Phase 4 stay as they are.
+# ASSUMPTION: under annual_energy one number stands for a building, so a matched building
+# can have other peaks than the load shape. The feeder then carries the energy of its
+# loads and not their peaks.
+matching_basis: monthly_peak
+
 # EULP releases on the OEDI data lake that Phase 5a downloads from. Each release sits in
 # the OEDI folder
 # https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/<year>/<release>/
@@ -276,6 +292,36 @@ der_sizing:
   # an array at a host with a low peak from being negligible. A higher minimum
   # raises PV output at hosts with a low peak.
   pv_min_kw: 10.0
+  # true: the PV and storage of a host are capped at its service transformer. T is the
+  # kVA of the first winding of the host's service transformer. When the PV inverter
+  # kVA plus the battery inverter kVA of the host is above service_transformer_cap_share
+  # x T, every size of the host (PV kW and kVA, battery kW, kWh and kVA) is multiplied
+  # by service_transformer_cap_share x T over that sum. A host with PV only or with a
+  # battery only counts the other as 0. The minimum sizes of peak_ratio do not undo the
+  # cap. A host with no service transformer, or with several, is not capped, and
+  # der_hosts.csv marks it. With true, der_hosts.csv gains the transformer, its kVA,
+  # the status, the factor and the five sizes before the cap. false (the default): the
+  # sizes are as the rules above give them.
+  # ASSUMPTION: each host is measured alone against the whole kVA of its transformer,
+  # so hosts that share a transformer can together exceed it.
+  service_transformer_cap: false
+  # ASSUMPTION: the inverter kVA of a host is at most 0.65 of the kVA of its service
+  # transformer. Interconnection screens compare the aggregate export capacity on a
+  # shared secondary with a share of the transformer nameplate rating and send a
+  # project above it to a further review. They set no size; this setting uses their
+  # measure as a sizing rule. 0.65: the shared transformer screen "20 kW or 65% of the
+  # transformer Nameplate Rating", Oregon Public Utility Commission, docket UM 2111,
+  # workshop of 14 September 2022, Attachment B,
+  # https://edocs.puc.state.or.us/efdocs/HAH/um2111hah123933.pdf
+  # A stricter public value is 0.5: "no more than 50% of the service transformer
+  # rating", California Public Utilities Commission, Rule 21 screens,
+  # https://docs.cpuc.ca.gov/published/COMMENT_DECISION/3569-13.htm
+  # The sum of the PV and battery inverter kVA follows the nameplate rating as "the
+  # sum-total of maximum rated power output of all of a DER's constituent generating
+  # units and/or ESS", Interstate Renewable Energy Council, 12 March 2024,
+  # https://pscdocs.utah.gov/Rules/23R31201/332794IRECPrsntnMar122024TchnclCnfrnc3-12-2024.pdf
+  # A lower value gives smaller systems.
+  service_transformer_cap_share: 0.65
   # How the batteries run; schedule is the default. simple: kWTarget =
   # simple_peak_fraction x the view's daily peak, kWTargetLow = simple_mean_fraction x
   # its daily mean. tuned: kWTarget at the level above which the view's curve holds the
@@ -384,6 +430,60 @@ heating_label_unit: building
 voltage_band:
   low_pu: 0.95
   high_pu: 1.05
+
+# The check of every OpenDSS solve of the Phase 7 deploy (solve_steps.py). The deploy
+# solves one time step per call and reads the engine's converged flag after each step.
+# It writes one row per step to solve_steps.csv beside the solve: the flag, the
+# iterations and the power gap of the step, which is the source power minus the power
+# into all power conversion elements minus the losses.
+# behaviour: flagged | gap | "off".
+#   flagged: a step the engine flags as not converged fails the solve.
+#   gap: a flagged step fails the solve when its gap is above gap_share_pct of the power
+#     into the loads of that step. Flagged steps within it are counted and reported.
+#   "off": the steps are recorded and reported, and the solve passes or fails by the
+#     flag after the last step. Keep the quotes: off without quotes is a boolean in YAML.
+# A failed first solve, EV base solve or storage view solve ends the deploy with [FAIL].
+# A failed solve of a network growth round undoes the step of that round and ends the
+# rounds.
+# ASSUMPTION: the default behaviour is gap. A step can stop at the engine's iteration
+# limit with its power in balance, and a higher limit does not make every such step
+# converge, so the flag alone would fail solves whose values are sound. A flagged step
+# that does not balance is no solution, and gap fails it.
+solve_check:
+  behaviour: gap
+  # ASSUMPTION: a flagged step whose gap is at most 0.1 percent of the power into its
+  # loads counts as solved. A step that stops at the iteration limit close to its
+  # solution has a gap far below this value, and a step that diverges has a gap above
+  # it. A lower value fails more flagged steps.
+  gap_share_pct: 0.1
+  # The largest count of power flow iterations per solution, a whole number above 0, or
+  # empty. A number writes Set maxiterations=<n> before the Solve line of every
+  # Master.dss the deploy solves. Empty writes no line and the engine keeps its limit.
+  # ASSUMPTION: the default is empty, the engine's own limit of 15 iterations
+  # (https://opendss.epri.com/MaxIterations.html). OpenDSS reports 4 to 10 iterations
+  # for a first power flow solution and 2 to 3 for the next solutions of a time series
+  # (https://opendss.epri.com/OpenDSSSolutionTechniques.html). A higher limit lets a slow
+  # step finish. It also changes the path of the solve, so other steps can become slow.
+  max_iterations:
+
+# What the Fuse, Recloser and Relay objects of a circuit do in the solves of the Phase 7
+# deploy: operate | hold.
+# operate (the default): the devices act as the SMART-DS files define them. A device
+# that opens leaves the loads behind it without supply for the rest of the solve, and
+# their demand is missing from every table. The deploy prints one [WARN] line per device
+# that operated, with the step and the count of loads under 0.01 per unit after the last
+# step.
+# hold: before the Solve line of every Master.dss the deploy solves, one line per class
+# the circuit holds disables every object of that class (BatchEdit <Class>..*
+# enabled=no). A disabled element is removed from the circuit solution,
+# https://opendss.epri.com/Enabled.html , so no device operates and every load stays
+# supplied. The lines stay in the kept Master.dss.
+# ASSUMPTION: hold is for a planning solve, which sizes the network for the whole load;
+# it shows no fault and no protection coordination. A current that would have opened a
+# device shows as an overloaded line in the loading tables.
+# ASSUMPTION: a load under 0.01 per unit, one percent of its nominal voltage, is
+# without supply.
+protection_devices: operate
 
 # How the Phase 7 deploy shapes the charging of controlled EVs.
 # uncontrolled: controlled cars keep their session rows.

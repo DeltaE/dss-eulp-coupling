@@ -51,6 +51,19 @@ Phase 8 (`append_experiment_results.py`) writes it to `8_results_analysis/`, nex
 
 The band is `voltage_band` in `pipeline_config.yaml`: 0.95 to 1.05 per unit, ANSI C84.1 Range A at the service point, as described in NREL/TP-5D00-77156 (2021), section 2.2: https://www.nrel.gov/docs/fy21osti/77156.pdf. The source monitor m1 reads the source voltage setpoint, so it does not measure voltage along the feeder.
 
+### Step table of a solve
+
+The Phase 7 deploy writes `solve_steps.csv` beside the `Master.dss` of every solve: `ModifiedCircuitData/` (the first solve, or the final solve with network growth), each `ModifiedCircuitData/round_<round>/`, `EVControl/base_solve/`, and `StorageControl/base_solve/` or `StorageControl/measure_solve/`. One row per time step. Columns:
+
+- `step`: 1 to 96 x `horizon_days`.
+- `converged`: the engine's flag after the step, 1 or 0. 0 also for a step whose solve raised an engine error or whose values are not finite.
+- `iterations` and `control_iterations`: the power flow iterations and the control iterations of the step.
+- `source_kw`, `losses_kw`, `load_kw` and `other_kw`: the power of the sources, the losses, the power into the Load elements, and the power into the other power conversion elements (PV and storage; negative when they deliver).
+- `gap_kw`: `source_kw` minus `load_kw` minus `other_kw` minus `losses_kw`. `gap_share_pct`: the absolute gap in percent of `load_kw`.
+- `fails_check`: 1 when the step fails the solve under `solve_check` (README, "Solve checks and protection devices").
+
+With network growth on, the table of a round whose solve failed and was undone is kept as `ModifiedCircuitData/solve_steps_undone_<round>.csv`.
+
 ### EV car file
 
 When a circuit has EV cars, the Phase 7 deploy writes `<circuit>/EVControl/ev_cars.csv`, beside `ModifiedCircuitData/`: one row per car, uncontrolled cars first. Phase 8 reads it only with load growth on, to give each EV load the home host of its car. Intervals are 1 to 96. With `horizon_days` above 1 the file holds each car's record on day X, as in the one-day run; `ev_car_days.csv` holds every day (see "Outputs of the multi-day window" below).
@@ -89,6 +102,8 @@ When a circuit has controlled cars and `ev_control` is not `uncontrolled`, the P
 Phase 7b writes the PV and storage hosts into `<circuit>/scenario_assignments.json`: under `pv` and `storage`, the keys `seed`, `seed_offset` and `effective_seed`, `storage_hosts` (under `storage` only) and one entry per segment, `residential` and `commercial`, each with `perc` (the mix share), `enabled` (the `der_sizing` switch), `n_bases` (loads of the segment) and `hosts` (the host load names). `pv_targets` and `storage_targets` list every host, homes first.
 
 The Phase 7 deploy writes `ModifiedCircuitData/der_hosts.csv`: one row per PV or storage host. Columns `base`, `segment`, `pv_host`, `storage_host`, `loadshape` (the host's first loadshape), `bldg_id`, `floor_area_ft2`, `stories`, `building_type`, `roof_floor_stories_m2` and `roof_metadata_m2` (the roof by both sources), `annual_use_kwh` (the baseline building's annual electricity), `annual_yield_kwh_per_kw` (the donor's solar file), `pv_rule`, `sizing_case`, `roof_area_source` and `coverage_rule` (as applied), `roof_used_m2`, `pv_cap_roof_kw` and `pv_cap_use_kw` (the two caps), `roof_binds`, `peak_kw` (under `peak_ratio`), `pv_kw` (Pmpp, DC), `pv_kva` (inverter), `storage_kw`, `storage_kwh`, `storage_kva` (sizes of the whole host, computed also where the host has only PV or only storage), `legs` (whether the units sit on the `_1` and `_2` legs) and `units` (objects per host). A host sized at 0 kW gets no object.
+
+With `service_transformer_cap: true`, `der_hosts.csv` gains nine columns after `units`: `service_transformer` and `service_transformer_kva` (the host's service transformer and the kVA of its first winding), `cap_status` (`capped`, `within`, `no transformer` or `several`), `cap_factor` (the factor on every size; 1 for `within`, empty when the host has not exactly one service transformer), and `pv_kw_before_cap`, `pv_kva_before_cap`, `storage_kw_before_cap`, `storage_kwh_before_cap` and `storage_kva_before_cap`. The columns `pv_kw` to `storage_kva` then hold the capped sizes. With the setting off the file has its 29 columns.
 
 When a circuit has storage, the deploy writes `<circuit>/StorageControl/`. Phase 8 does not read it.
 
@@ -146,12 +161,12 @@ The Phase 7 deploy, in `ModifiedCircuitData/`:
 
 With network growth on (`network_growth.mode` other than `"off"`), the Phase 7 deploy also writes, in `ModifiedCircuitData/`:
 
-- `network_growth_rounds.csv`: one row per round, round 0 and the planned round included. Columns `round` (`0`, `planned`, `1`, ...), `step` (the step applied before the solve of that round), `items`, `converged` (0 for a step whose solve did not converge and was undone), `<limit>_over` and `<limit>_worst` for the limits `voltage_low`, `voltage_high`, `line`, `head`, `head_phase` and `transformer` on the solve of that round (`voltage_low_over` is the customers under the band and `voltage_low_worst` the lowest customer voltage), `heads`, `head_measures` (per head `<head>:<kVA percent>/<phase percent>`) and `note` (for example that no switch qualifies, or no convergence).
+- `network_growth_rounds.csv`: one row per round, round 0 and the planned round included. Columns `round` (`0`, `planned`, `1`, ...), `step` (the step applied before the solve of that round), `items`, `converged` (0 for a step whose solve failed the solve check and was undone), `<limit>_over` and `<limit>_worst` for the limits `voltage_low`, `voltage_high`, `line`, `head`, `head_phase` and `transformer` on the solve of that round (`voltage_low_over` is the customers under the band and `voltage_low_worst` the lowest customer voltage), `heads`, `head_measures` (per head `<head>:<kVA percent>/<phase percent>`) and `note` (for example that no switch qualifies, or no convergence).
 - `network_growth.csv`: one row per built item. Columns `round`, `step`, `element` (the express line, the line, the transformer or the lateral's root bus), `was` and `now` (the opened element and the express LineCode; the old and new LineCode; the old and new kVA; the upstream bus and the regulator bus; the old and new phase), `count_before` and `count` (circuits or units), `length_m`, `kva`, `peak` (the peak that called for it: amps, kVA, or the lowest voltage) and `detail`. A row of step `regulator_rating` names the SMART-DS voltage regulator in `element`, its old and new kVA in `was` and `now`, `count_before` 1, `count` 1, the new kVA in `kva`, its peak kVA in `peak`, and its class (phases and winding kV) in `detail`. Its item in `network_growth_built.yaml` is `{feeder, mix, step: regulator_rating, transformer, kva}`.
 - `network_growth_built.yaml`: the built items in the format `network_growth.carry_forward` reads, each with its `round`.
 - `loading_phase_currents.csv`: per head, the step of its largest phase current and the current of every line on phase nodes 1, 2 and 3 at that step. Columns `head`, `step`, `line`, `amps_1`, `amps_2`, `amps_3`.
 - `loading_lines.csv` and `loading_transformers.csv` gain the column `built`: the last step that built or changed the element, empty otherwise. `network_growth.csv` lists every step. A line that keeps its LineCode and gets second circuits is marked on the added `_ng` lines only.
-- `round_<round>/`: the tables (`loading_lines.csv`, `loading_transformers.csv`, `planning_limits.csv`, `heads.csv`, `growth_blocks.csv`, `load_voltage_loads.csv`, `loading_phase_currents.csv`), the head Monitor exports and the `.dss` files of the solve of that round, kept before the next step is applied. `round_0/` is the grown circuit as built; it also holds `load_voltages.parquet` and `load_voltage_steps.csv` and exists only when an item is built. The files of `ModifiedCircuitData/` itself describe the final solve.
+- `round_<round>/`: the tables (`loading_lines.csv`, `loading_transformers.csv`, `planning_limits.csv`, `heads.csv`, `growth_blocks.csv`, `load_voltage_loads.csv`, `loading_phase_currents.csv`, `solve_steps.csv`), the head Monitor exports and the `.dss` files of the solve of that round, kept before the next step is applied. `round_0/` is the grown circuit as built; it also holds `load_voltages.parquet` and `load_voltage_steps.csv` and exists only when an item is built. The files of `ModifiedCircuitData/` itself describe the final solve.
 - The Monitor exports `<circuit>_Mon_h<k>m1_1.csv` and `<circuit>_Mon_h<k>m2_1.csv` of every head k above 1.
 
 Phase 8:

@@ -181,7 +181,7 @@ def test_tracked_network_growth_block():
         "steps": ["new_feeder", "reconductor", "service_transformer", "regulator_rating", "regulator"],
         "new_feeder_regulator": "copy",
         "rebalance_phases": False, "open_point": "switch", "head_metric": "largest_phase", "sizing_percent": 75,
-        "max_rounds": 5, "catalog": "region", "carry_forward": None, "planned": []}
+        "max_rounds": 5, "max_item_count": 10, "catalog": "region", "carry_forward": None, "planned": []}
     assert tuple(g["network_growth"]["steps"]) == ng.STEPS
     # with growth_years 0, the tracked value, no network growth code runs
     assert g["growth_years"] == 0 and not network_growth_on(g)
@@ -654,6 +654,69 @@ def test_reconductor_rules():
                             {1: {"head": _amps(150.0, 150.0, 150.0)}}, "three_phase_kva")
     found = ng.reconductor_items(net, groups, lines, _catalog(region=True), NG, LIMITS)
     assert [(i["line"], i["linecode"], i["circuits"]) for i in found] == [("head", "3P_OH_C", 1)]
+
+
+def _stopped(fn, *args, **kwargs):
+    """The message of the NetworkGrowthError fn raises, None when it raises none."""
+    try:
+        fn(*args, **kwargs)
+    except ng.NetworkGrowthError as e:
+        return str(e)
+    return None
+
+
+def test_item_bound_on_a_line_item():
+    # m2 with no larger code than 3P_OH_B (200 A x 0.75 = 150 A per circuit): 460 A asks for 4 circuits
+    assert ng.item_bound(NG) == 10
+    assert _reconductor({"m2": 460.0}, max_item_count=4) == [("m2", "3P_OH_B", 4)]        # at the bound
+    message = _stopped(_reconductor, {"m2": 460.0}, max_item_count=3)                      # one above it
+    assert message is not None
+    for part in ("line m2", "asks for 4 circuits", "max_item_count 3", "peak 460 A", "at step 5",
+                 "nothing is built"):
+        assert part in message, (part, message)
+    # the default bound, 10: 1,500 A is 10 circuits, 1,501 A is 11
+    assert _reconductor({"m2": 1500.0}) == [("m2", "3P_OH_B", 10)]
+    assert "asks for 11 circuits" in _stopped(_reconductor, {"m2": 1501.0})
+    # the empty value: no bound, as before
+    assert _reconductor({"m2": 8332566.0}, max_item_count=None) == [("m2", "3P_OH_B", 55551)]
+    assert ng.item_bound(dict(NG, max_item_count=None)) is None
+    assert ng.item_bound({k: v for k, v in NG.items() if k != "max_item_count"}) is None
+    # a larger code that fits is never bounded: one circuit
+    assert _reconductor({"m2": 140.0}, max_item_count=1) == [("m2", "3P_OH_B", 1)]
+    for bad in (0, -1, 2.5, "10", True):
+        assert "max_item_count" in _stopped(ng.item_bound, dict(NG, max_item_count=bad)), bad
+    assert ng.item_bound(dict(NG, max_item_count=10.0)) == 10
+
+
+def test_item_bound_on_a_transformer_item():
+    # t4 with no larger rating than 150 kVA (112.5 kVA per unit): 400 kVA asks for 4 units
+    assert _transformers({"t4": 400.0}, max_item_count=4) == [("t4", 150.0, 4)]           # at the bound
+    message = _stopped(_transformers, {"t4": 400.0}, max_item_count=3)                     # one above it
+    assert message is not None
+    for part in ("transformer t4", "asks for 4 units", "max_item_count 3", "peak 400 kVA", "at step 4"):
+        assert part in message, (part, message)
+    # the empty value: no bound
+    assert _transformers({"t4": 4000.0}, max_item_count=None) == [("t4", 150.0, 36)]
+    assert "asks for 36 units" in _stopped(_transformers, {"t4": 4000.0})                   # the default, 10
+
+
+def test_item_bound_on_planned_items():
+    items = [{"step": "reconductor", "line": "m2", "linecode": "3P_OH_B", "circuits": 3},
+             {"step": "service_transformer", "transformer": "t1", "kva": 50.0, "units": 2},
+             {"step": "new_feeder", "open": "sw1"}]
+    assert _stopped(ng.bound_planned, items, 3) is None and _stopped(ng.bound_planned, items, None) is None
+    message = _stopped(ng.bound_planned, items, 2)
+    assert "line m2 asks for 3 circuits" in message and "a planned item, no peak" in message
+    assert "transformer t1 asks for 2 units" in _stopped(ng.bound_planned, items[1:], 1)
+    # the deploy stops on the bound before a planned item is applied and before an as-needed step is built
+    with open(os.path.join(REPO_ROOT, "7_circuit_instantiation", "power_flow_sim_daily_EV_STO_DG_deploy.py"),
+              encoding="utf-8") as f:
+        deploy = f.read()
+    assert deploy.index("network_growth.bound_planned(planned, network_growth.item_bound(ng))") \
+        < deploy.index('going = attempt("planned", "planned", planned, [])')
+    stop = deploy[deploy.index("            step, items, notes = network_growth.next_step("):]
+    stop = stop[:stop.index("        for note in notes:")]
+    assert "except network_growth.NetworkGrowthError as e:" in stop and "sys.exit(1)" in stop
 
 
 def test_reconductor_statements():
