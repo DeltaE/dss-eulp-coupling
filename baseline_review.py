@@ -26,21 +26,25 @@ Under as_needed, for each feeder of the case:
 2. The solve and the rounds. The Phase 7 deploy runs in that folder. The key
    baseline_review of scenario_assignments.json makes it test the planning limits with
    the review's band and run the as-needed rounds of network growth with the steps,
-   order, catalog, sizing_percent and max_item_count of network_growth, up to the
-   review's max_rounds, with no planned round. A failed first solve ends the run with
-   [FAIL]. A failed solve of a round undoes its step and ends the rounds, as in network
-   growth.
+   order, catalog, sizing_percent, regulator_units and max_item_count of
+   network_growth, up to the review's max_rounds, with no planned round. A failed first
+   solve ends the run with [FAIL]. A failed solve of a round undoes its step and ends
+   the rounds, as in network growth. The deploy leaves baseline_review_why.json: how the
+   rounds ended, and the reason of every limit and of every customer outside the band
+   (network_growth.limit_reasons and point_reasons).
 3. The tables, in that folder: baseline_review_rounds.csv, baseline_review_items.csv and
    baseline_review_built.yaml (the rounds, the items and the built items of the deploy,
    the built items with mix all), baseline_review_limits.csv (limits_table) and
-   baseline_review_unmet.csv (unmet_rows).
+   baseline_review_unmet.csv (unmet_rows), each with a reason per limit and per
+   customer.
 4. The items are applied to the feeder's .dss files of every circuit folder of the feeder
    (network_growth.apply_items on <circuit>/<feeder>/), so every solve of Phase 7c starts
    from the reviewed network. <circuit>/baseline_review_items.csv lists what was applied.
 
 One line per feeder gives the items built and the counts before and after. A limit the
-steps cannot clear never stops the run: one [WARN] line per feeder gives the customers
-still below the review's band, and the run goes on with the reviewed network.
+steps cannot clear never stops the run: [WARN] lines per feeder give the customers still
+outside the review's band and every limit still over, each with its reason, and the run
+goes on with the reviewed network.
 
 Stops with [FAIL] (exit 1): a bad value in the block; no mix with 100 % baseline heating
 in the mixes file; a feeder without the circuit folder of that mix; a missing catalog
@@ -71,8 +75,14 @@ ROUNDS_FILE, ITEMS_FILE, BUILT_FILE = "baseline_review_rounds.csv", "baseline_re
     "baseline_review_built.yaml"
 LIMITS_FILE, UNMET_FILE, EXPRESS_FILE = "baseline_review_limits.csv", "baseline_review_unmet.csv", \
     "baseline_review_express.json"
+WHY_FILE = "baseline_review_why.json"  # written by the deploy: how the rounds ended, and the reasons
 LIMIT_COLUMNS = ["limit", "setting", "checked", "before", "after", "worst_element", "worst_value", "reason"]
-UNMET_COLUMNS = ["customer", "lowest_voltage_pu", "service_transformer", "nearest_line", "reason"]
+UNMET_COLUMNS = ["customer", "lowest_voltage_pu", "highest_voltage_pu", "service_transformer", "nearest_line",
+                 "reason"]
+# The limit of planning_limits.csv behind each row of baseline_review_limits.csv
+LIMIT_KEYS = {"customers_below_band": "voltage_low", "customers_above_band": "voltage_high", "line": "line",
+              "head": "head", "head_phase": "head_phase", "transformer": "transformer",
+              "regulator_tap": "regulator_tap"}
 APPLIED_COLUMNS = ["step", "element", "was", "now", "count_before", "count", "length_m", "kva"]
 _NUM = r"\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 
@@ -204,6 +214,22 @@ def _load_min(path):
     return {r["load"]: float(r["v_pu_min"]) for r in _csv_rows(path) if r["ev_leg"].strip().lower() != "true"}
 
 
+def _load_max(path):
+    """{load: highest voltage} of a load_voltage_loads.csv, EV legs left out."""
+    return {r["load"]: float(r["v_pu_max"]) for r in _csv_rows(path) if r["ev_leg"].strip().lower() != "true"}
+
+
+def _over(load_max, high):
+    """{customer: highest voltage} of the customers with a Load line above high
+    (network_growth.customers_over)."""
+    out = {}
+    for load, v in load_max.items():
+        if v > high:
+            base = re.sub(r"_[0-9]+$", "", load)
+            out[base] = max(v, out.get(base, v))
+    return out
+
+
 def _under(load_min, low):
     """{customer: lowest voltage} of the customers with a Load line below low; a
     customer is a load name without its _<n> leg suffix (network_growth.customers_under)."""
@@ -230,49 +256,84 @@ def reason(rounds, max_rounds):
     return "no step applied" + (f": {last['note']}" if last.get("note") else "")
 
 
-def limits_table(before, after, low, range_a_low, under_before, under_after, why):
+def reasons(why, rounds, max_rounds):
+    """({row of baseline_review_limits.csv: why it is still over}, {customer: why it is
+    still outside the band}). why: the content of baseline_review_why.json, {limits:
+    {limit of planning_limits.csv: reason}, points: {customer: reason}}; a limit it does
+    not hold, and every limit when why is None, takes reason(rounds, max_rounds). A
+    customer it does not hold takes the reason of its limit (unmet_rows)."""
+    fallback = reason(rounds, max_rounds)
+    limits = (why or {}).get("limits") or {}
+    return ({row: limits.get(key) or fallback for row, key in LIMIT_KEYS.items()},
+            dict((why or {}).get("points") or {}))
+
+
+def limits_table(before, after, low, range_a_low, under_before, under_after, why, high=None):
     """The rows of baseline_review_limits.csv. before and after: {limit: row of
-    planning_limits.csv} of the first solve and of the last. low: the low value of the
-    review's band; under_before and under_after: {customer: lowest voltage} below
-    range_a_low, the low value of Range A. Rows: customers_below_band,
-    customers_below_range_a, line, head, head_phase, transformer, each with the count
-    before, the count after, the worst element and value after and, when the limit is
-    still over, why. A customer below Range A and within the review's band is counted and
-    not repaired."""
+    planning_limits.csv} of the first solve and of the last. low and high: the low and
+    high value of the review's band; under_before and under_after: {customer: lowest
+    voltage} below range_a_low, the low value of Range A. Rows: customers_below_band,
+    customers_below_range_a, customers_above_band (with high), line, head, head_phase,
+    transformer and regulator_tap (the regulators that spent a step at a tap limit, when
+    planning_limits.csv holds the row), each with the count before, the count after, the
+    worst element and value after and, when the limit is still over, why: one text for
+    every row, or {row: text} (reasons). A customer below Range A and within the review's
+    band is counted and not repaired."""
     def count(row):
         return int(float(row["elements_over"]))
+    if not isinstance(why, dict):
+        why = {row: why for row in LIMIT_KEYS}
     rows = []
     v = after["voltage_low"]
     rows.append({"limit": "customers_below_band", "setting": f"{low} pu", "checked": v["elements_checked"],
                  "before": count(before["voltage_low"]), "after": count(v), "worst_element": v["worst_element"],
-                 "worst_value": v["worst_value"], "reason": why if count(v) else ""})
+                 "worst_value": v["worst_value"], "reason": why["customers_below_band"] if count(v) else ""})
     worst = min(under_after, key=lambda c: (under_after[c], c)) if under_after else ""
     within = sum(1 for value in under_after.values() if value >= low)
     note = ""
     if under_after:
         note = f"{within} within the review's band: counted, not repaired"
         if within < len(under_after):
-            note += f"; {len(under_after) - within} below it: {why}"
+            note += f"; {len(under_after) - within} below it: {why['customers_below_band']}"
     rows.append({"limit": "customers_below_range_a", "setting": f"{range_a_low} pu", "checked": v["elements_checked"],
                  "before": len(under_before), "after": len(under_after), "worst_element": worst,
                  "worst_value": under_after[worst] if worst else v["worst_value"], "reason": note})
-    for limit in ("line", "head", "head_phase", "transformer"):
+    if high is not None and "voltage_high" in after:
+        h = after["voltage_high"]
+        rows.append({"limit": "customers_above_band", "setting": f"{high} pu", "checked": h["elements_checked"],
+                     "before": count(before["voltage_high"]) if "voltage_high" in before else "",
+                     "after": count(h),
+                     "worst_element": h["worst_element"], "worst_value": h["worst_value"],
+                     "reason": why["customers_above_band"] if count(h) else ""})
+    for limit in ("line", "head", "head_phase", "transformer", "regulator_tap"):
+        if limit not in after:
+            continue
         a = after[limit]
         rows.append({"limit": limit, "setting": a["setting"], "checked": a["elements_checked"],
-                     "before": count(before[limit]), "after": count(a), "worst_element": a["worst_element"],
-                     "worst_value": a["worst_value"], "reason": why if count(a) else ""})
+                     "before": count(before[limit]) if limit in before else "", "after": count(a),
+                     "worst_element": a["worst_element"], "worst_value": a["worst_value"],
+                     "reason": why[limit] if count(a) else ""})
     return rows
 
 
-def unmet_rows(net, load_min, low, why):
+def unmet_rows(net, load_min, low, why, load_max=None, high=None, limits=None):
     """The rows of baseline_review_unmet.csv: each customer of net (network_growth.read_network
     of the reviewed circuit) with a Load line below low after the review, the lowest
-    first: its lowest voltage, its service transformer (the first transformer above its
-    bus that is no voltage regulator), the line nearest it (the first line above its bus)
-    and why."""
+    first, then, with load_max and high, each customer with a Load line above high, the
+    highest first: its lowest and highest voltage, its service transformer (the first
+    transformer above its bus that is no voltage regulator), the line nearest it (the
+    first line above its bus) and why: one text for every customer, or {customer: text}
+    (reasons), a customer it does not hold taking the reason of the row
+    customers_below_band or customers_above_band of limits ({row: text})."""
     import growth
     rows = []
-    for customer, value in sorted(_under(load_min, low).items(), key=lambda t: (t[1], t[0])):
+    under = _under(load_min, low)
+    over = _over(load_max, high) if load_max is not None and high is not None else {}
+    tops = _over(load_max, float("-inf")) if load_max is not None else {}
+    lows = _under(load_min, float("inf"))
+    order = sorted(under.items(), key=lambda t: (t[1], t[0])) + sorted(
+        ((c, v) for c, v in over.items() if c not in under), key=lambda t: (-t[1], t[0]))
+    for customer, value in order:
         line = transformer = ""
         entry = net["customers"].get(customer) or net["customers"].get(customer.lower())
         bus = entry["buses"][0] if entry and entry["buses"] else None
@@ -286,8 +347,11 @@ def unmet_rows(net, load_min, low, why):
                 transformer = step[1]["name"]
                 break
             bus = step[2]
-        rows.append({"customer": customer, "lowest_voltage_pu": value, "service_transformer": transformer,
-                     "nearest_line": line, "reason": why})
+        rows.append({"customer": customer, "lowest_voltage_pu": lows.get(customer, value),
+                     "highest_voltage_pu": tops.get(customer, ""), "service_transformer": transformer,
+                     "nearest_line": line, "reason": why if not isinstance(why, dict) else (
+                         why.get(customer) or (limits or {}).get(
+                             "customers_below_band" if customer in under else "customers_above_band", ""))})
     return rows
 
 
@@ -312,9 +376,11 @@ def feeder_texts(folder):
     return texts
 
 
-def apply_to_folder(circuit_dir, feeder_name, items, catalog, substation, express):
-    """Build items on <circuit_dir>/<feeder_name>/ (network_growth.apply_items) and write
-    <circuit_dir>/baseline_review_items.csv, one row per item. Returns the rows."""
+def apply_to_folder(circuit_dir, feeder_name, items, catalog, substation, express, ng=None):
+    """Build items on <circuit_dir>/<feeder_name>/ (network_growth.apply_items, with ng,
+    the block network_growth of the growth settings, for the unit of a line regulator)
+    and write <circuit_dir>/baseline_review_items.csv, one row per item. Returns the
+    rows."""
     import network_growth
     table = os.path.join(circuit_dir, ITEMS_FILE)
     if os.path.exists(table):
@@ -322,7 +388,7 @@ def apply_to_folder(circuit_dir, feeder_name, items, catalog, substation, expres
     folder = os.path.join(circuit_dir, feeder_name)
     try:
         changed, rows = network_growth.apply_items(feeder_texts(folder), [dict(i) for i in items], catalog,
-                                                   substation, express)
+                                                   substation, express, ng)
     except network_growth.NetworkGrowthError as e:
         _fail(f"{os.path.basename(circuit_dir)}: {e}.")
     for name, text in changed.items():
@@ -404,42 +470,56 @@ def review_feeder(feeder_name, source, cfg, g, review, mix, catalog, log):
     items = [{k: v for k, v in dict(item, mix="all").items() if k != "round"}
              for item in network_growth.read_built(os.path.join(mcd, network_growth.BUILT_FILE))]
     network_growth.write_built(os.path.join(out, BUILT_FILE), items)
-    low = review["band"][0]
+    low, high = review["band"]
     range_a_low = float(g["planning_limits"]["voltage_bands"]["range_a"][0])
     before = {r["limit"]: r for r in _csv_rows(os.path.join(first, "planning_limits.csv"))}
     after = {r["limit"]: r for r in _csv_rows(os.path.join(mcd, "planning_limits.csv"))}
     min_before = _load_min(os.path.join(first, "load_voltage_loads.csv"))
     min_after = _load_min(os.path.join(mcd, "load_voltage_loads.csv"))
-    why = reason(rounds, review["max_rounds"])
+    max_after = _load_max(os.path.join(mcd, "load_voltage_loads.csv"))
+    why = None
+    if os.path.isfile(os.path.join(mcd, WHY_FILE)):
+        with open(os.path.join(mcd, WHY_FILE), encoding="utf-8") as f:
+            why = json.load(f)
+    why_limits, why_customers = reasons(why, rounds, review["max_rounds"])
     limits = limits_table(before, after, low, range_a_low, _under(min_before, range_a_low),
-                          _under(min_after, range_a_low), why)
+                          _under(min_after, range_a_low), why_limits, high)
     _write(os.path.join(out, LIMITS_FILE), limits, LIMIT_COLUMNS)
     net = network_growth.read_network("\n".join(feeder_texts(mcd).values()))
-    unmet = unmet_rows(net, min_after, low, why)
+    unmet = unmet_rows(net, min_after, low, why_customers, max_after, high, why_limits)
     _write(os.path.join(out, UNMET_FILE), unmet, UNMET_COLUMNS)
     # 4. the items on every circuit folder of the feeder
     with open(os.path.join(mcd, EXPRESS_FILE), encoding="utf-8") as f:
         express = json.load(f)
     for folder in sorted(folders.values()):
         apply_to_folder(os.path.join(root, folder), feeder_name, items, catalog["feeders"][feeder_name],
-                        catalog["substation"], express)
+                        catalog["substation"], express, g["network_growth"])
     used = sum(1 for r in rounds if str(r["round"]).isdigit() and str(r["round"]) != "0" and str(r["converged"]) == "1")
     by = {r["limit"]: r for r in limits}
     line = (f"[review] {feeder_name}: {len(items)} items built in {used} rounds, applied to {len(folders)} circuit "
             f"folders; " + "; ".join(f"{label} {by[key]['before']} -> {by[key]['after']}" for key, label in (
                 ("customers_below_band", f"customers below {low} pu"),
-                ("customers_below_range_a", f"customers below {range_a_low} pu"), ("line", "lines over"),
-                ("head", "heads over"), ("head_phase", "heads over by phase"), ("transformer", "transformers over")))
+                ("customers_below_range_a", f"customers below {range_a_low} pu"),
+                ("customers_above_band", f"customers above {high} pu"), ("line", "lines over"),
+                ("head", "heads over"), ("head_phase", "heads over by phase"), ("transformer", "transformers over"),
+                ("regulator_tap", "regulators at a tap limit")) if key in by)
             + f"; tables in {Path(out).as_posix()}")
     lines = [line]
-    if unmet:
-        lines.append(f"[WARN] baseline review: {feeder_name}: {len(unmet)} customers still below {low} pu, lowest "
-                     f"{unmet[0]['lowest_voltage_pu']:.6g} pu at {unmet[0]['customer']} ({why}); they are listed in "
-                     f"{UNMET_FILE} and the run goes on.")
-    for key in ("line", "head", "head_phase", "transformer"):
-        if by[key]["after"]:
+    below = [r for r in unmet if r["lowest_voltage_pu"] < low]
+    if below:
+        lines.append(f"[WARN] baseline review: {feeder_name}: {len(below)} customers still below {low} pu, lowest "
+                     f"{below[0]['lowest_voltage_pu']:.6g} pu at {below[0]['customer']} ({below[0]['reason']}); they "
+                     f"are listed in {UNMET_FILE} and the run goes on.")
+    above = unmet[len(below):]
+    if above:
+        lines.append(f"[WARN] baseline review: {feeder_name}: {len(above)} customers above {high} pu, highest "
+                     f"{above[0]['highest_voltage_pu']:.6g} pu at {above[0]['customer']} ({above[0]['reason']}); they "
+                     f"are listed in {UNMET_FILE} and the run goes on.")
+    for key in ("line", "head", "head_phase", "transformer", "regulator_tap"):
+        if key in by and by[key]["after"]:
             lines.append(f"[WARN] baseline review: {feeder_name}: limit {key} still over after the review: "
-                         f"{by[key]['after']} of {by[key]['checked']}, worst {by[key]['worst_element']} ({why}).")
+                         f"{by[key]['after']} of {by[key]['checked']}, worst {by[key]['worst_element']} "
+                         f"({why_limits[key]}).")
     return lines
 
 
