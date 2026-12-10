@@ -598,7 +598,8 @@ GROWTH_PLAN_FILE = "growth_plan.json"
 # Network growth (network_growth in growth.yaml; the rules are in
 # 7_circuit_instantiation/deployer_modules/network_growth.py)
 NETWORK_MODES = ("off", "planned", "as_needed")
-NETWORK_STEPS = ("new_feeder", "reconductor", "service_transformer", "regulator_rating", "regulator")
+NETWORK_STEPS = ("new_feeder", "reconductor", "service_transformer", "regulator_rating", "regulator",
+                 "voltage_reconductor", "voltage_feeder", "voltage_secondary")
 NETWORK_FEEDER_REGULATOR = ("copy", "none", "skip")
 NETWORK_OPEN_POINTS = ("switch", "switch_then_bus", "bus")
 NETWORK_HEAD_METRICS = ("largest_phase", "three_phase_kva")

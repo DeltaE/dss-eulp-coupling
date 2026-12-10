@@ -248,7 +248,32 @@ network_growth:
   #   regulator_rating: every SMART-DS voltage regulator over transformer_limit_percent, or
   #     at a head over head_limit_percent, takes a larger rating of its class (phases and
   #     winding voltages) from the catalog and keeps its name and its RegControl.
-  #   regulator: one line voltage regulator per round for customers under the voltage band.
+  #   regulator: one line voltage regulator per round, a unit of regulator_units, for the
+  #     voltage points on the medium-voltage side: the customers outside the voltage band and
+  #     the regulators at their highest tap.
+  #   voltage_reconductor: the medium-voltage lines on the paths of customers under the band
+  #     take the LineCode of their class with the lowest impedance, where the step's estimate
+  #     shows that this closes the gap.
+  #   voltage_feeder: one new feeder per round, called by voltage: an express line to the open
+  #     point that moves the most voltage points and, by the step's estimate, raises the voltage
+  #     of what it moves.
+  #   voltage_secondary: the low-voltage lines between a service transformer and a customer
+  #     under the band take the LineCode of their class with the lowest impedance, then second
+  #     circuits, where the step's estimate shows that this closes the gap.
+  # The four steps called by voltage follow the corrective actions of Riverside DDM-1, section
+  # 1.2 D (above), in their order: line regulators, reconductoring, load transfer and a new
+  # circuit. A new feeder is a load transfer and a new circuit in one. The groups of customers
+  # the regulator step tests follow NREL DISCO, Upgrade Cost Analysis (above): a new regulator
+  # is tested on the common upstream node of each cluster of buses with violations.
+  # ASSUMPTION: the secondary comes last, because every step before it moves the voltage that
+  # reaches a service transformer. Rebuilt first, a secondary is sized for a voltage the
+  # medium-voltage steps then change.
+  # ASSUMPTION: a second circuit for voltage is built on low-voltage lines only. A second
+  # circuit along a medium-voltage path is a new circuit, which voltage_feeder builds from the
+  # substation; built span by span it would double a trunk.
+  # ASSUMPTION: a step called by voltage builds only what its own estimate shows to help, and
+  # the estimates multiply magnitudes of current, impedance and length. The solve of the round
+  # gives the result, and a later round answers what is left.
   # ASSUMPTION: a regulator is never paralleled, because two regulators in parallel need
   # coordinated controls the release does not give. A regulator with no larger rating in the
   # catalog stays as it is and the round notes it.
@@ -264,12 +289,43 @@ network_growth:
   # XHL 0.01 and %LoadLoss 0.01, the values of the regulator of the IEEE 13 node test case
   # distributed with OpenDSS,
   # https://github.com/dss-extensions/electricdss-tst/blob/master/Version8/Distrib/IEEETestCases/13Bus/IEEE13Nodeckt.dss
-  # with the ampacity of its line (on a line of 1 m or less, a switch, fuse or recloser, the
-  # largest of that and the summed ampacity of each medium-voltage branch longer than 1 m at
-  # either end of the line) and the vreg, band and ptratio of the substation regulator
-  # of its SMART-DS topology, read from the substation folder in every run. A regulator with
-  # line-drop compensation holds a different voltage downstream.
-  steps: [new_feeder, reconductor, service_transformer, regulator_rating, regulator]
+  # with a unit of regulator_units for the ampacity of its line (on a line of 1 m or less, a
+  # switch, fuse or recloser, the largest of that and the summed ampacity of each
+  # medium-voltage branch longer than 1 m at either end of the line) and the vreg, band and
+  # ptratio of the substation regulator of its SMART-DS topology, read from the substation
+  # folder in every run. A regulator with line-drop compensation holds a different voltage
+  # downstream.
+  # ASSUMPTION: a line regulator is built only where it reaches its band four taps, 2.5
+  # percent, short of its last tap at the lowest and the highest input voltage of the last
+  # solve. Its 32 taps between 0.90 and 1.10 are the OpenDSS defaults,
+  # https://opendss.epri.com/Properties16.html . The reserve covers the change of its input
+  # voltage once it is built. With less reserve a regulator can end at its last tap.
+  steps: [new_feeder, reconductor, service_transformer, regulator_rating, regulator, voltage_reconductor,
+          voltage_feeder, voltage_secondary]
+  # The units a line regulator may take: per voltage class, kv (the highest circuit voltage to
+  # ground the class serves, kV) and amps (the load current of each unit at 10 percent raise
+  # and lower, A). A regulator takes the class with the lowest kv at or above its winding
+  # voltage, and in it the smallest unit at or above the ampacity of its line, else the
+  # largest. With the largest it is built only where the peak current of its line is within
+  # sizing_percent of the unit; a line that carries more gets no regulator, and the round
+  # notes it. null: no units, and a regulator takes the ampacity of its line.
+  # The values: GE Vernova, Voltage Regulators, brochure GEA-12803B, table "VR-PM & VR-SS 60Hz
+  # Voltage Regulator Catalog Ratings", pages 16 and 17, with its classes of 2500, 5000, 7620,
+  # 13,800, 14,400 and 19,920 V; the 7620 V class serves circuits up to 7960/13,800Y V,
+  # https://www.gevernova.com/grid-solutions/sites/default/files/2025-11/Voltage-Regulators-Brochure-EN-12803B-Hybrid-202503-003.pdf
+  # Where the table gives two currents for a unit, the lower one is taken.
+  # ASSUMPTION: one maker's catalogue stands for what can be bought. Another maker lists other
+  # units, and a larger top unit lets a regulator be built on a line that carries more.
+  # ASSUMPTION: a winding voltage up to 1 percent above the voltage of a class is of that
+  # class: 25 kV / sqrt(3) is 14.43 kV, against the 14.4 kV class of 24.94 kV circuits. A wider
+  # margin puts a circuit on units rated below its voltage.
+  regulator_units:
+    - {kv: 2.5, amps: [200, 300, 400, 668]}
+    - {kv: 5.0, amps: [100, 200, 334, 500, 666]}
+    - {kv: 7.96, amps: [50, 100, 150, 219, 328, 437, 546, 668]}
+    - {kv: 13.8, amps: [50, 100, 150, 200]}
+    - {kv: 14.4, amps: [50, 100, 200, 231, 289, 300, 347, 400, 463, 500, 578]}
+    - {kv: 19.92, amps: [50.2, 100.4, 167, 201, 251, 335, 418]}
   # A new feeder on a circuit whose head 1 is a voltage regulator: copy | none | skip.
   # copy: the express line starts behind a copy of the head regulator and its RegControl on
   # the substation bus; none: the express line starts at the substation bus, with no
@@ -336,11 +392,11 @@ network_growth:
 # year on baseline heating, with no EV, no PV, no storage and no load growth, on the window
 # of the feeder's circuit folder of the first mix with 100 % baseline heating. The review
 # tests the planning limits (above) with its own voltage band and runs the as-needed rounds
-# of network growth with the steps, order, catalog, sizing_percent and max_item_count of
-# network_growth, and no planned round. What it builds becomes the starting network of
-# every circuit folder of the feeder. Its tables sit in <work_root>/baseline_review/, apart
-# from the network growth of the mixes. The rules are in README.md, section "Baseline
-# review".
+# of network growth with the steps, order, catalog, sizing_percent, regulator_units and
+# max_item_count of network_growth, and no planned round. What it builds becomes the
+# starting network of every circuit folder of the feeder. Its tables sit in
+# <work_root>/baseline_review/, apart from the network growth of the mixes. The rules are in
+# README.md, section "Baseline review".
 # ASSUMPTION: a feeder that is outside its limits before any adoption is repaired first, on
 # the building load of the data year, so that the network growth of a mix answers that mix
 # and the planning year alone. A utility plans such repairs on its own measured load.
