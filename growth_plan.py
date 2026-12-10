@@ -37,7 +37,9 @@ Outputs, all under <work_root>/growth/
   longer horizon may place differently.
 - growth_customers.csv, growth_blocks.csv, growth_named_loads.csv, growth_factors.csv,
   growth_summary.csv (columns in docs/outputs.md).
-- network_catalog.json, with network growth on (network_growth.mode other than "off"):
+- network_catalog.json, with network growth on (network_growth.mode other than "off") or
+  with the baseline review on (baseline_review.mode as_needed, also with growth_years 0,
+  when it is the only file this phase writes):
   what the network growth steps of the Phase 7 deploy may use. Per feeder of the case,
   the LineCodes in use by lines longer than 1 m in the SMART-DS feeder folders of
   network_growth.catalog, by phases, voltage level and construction, with normamps and
@@ -85,6 +87,7 @@ from pipeline_utils import (GROWTH_PLAN_DIR, GROWTH_PLAN_FILE, growth_infill_sha
                             network_growth_items, network_growth_on, resolve_config_path, resolve_work_path,
                             smartds_repairs_on)
 import smartds_repairs
+from baseline_review import review_on
 
 sys.path.insert(0, str(REPO_ROOT / "7_circuit_instantiation"))
 sys.path.insert(0, str(REPO_ROOT / "7_circuit_instantiation" / "deployer_modules"))
@@ -221,6 +224,15 @@ def main():
     args = parser.parse_args()
     g = growth_settings(load_growth(), args.topology_id)
     if not growth_on(g):
+        if review_on(g):
+            # the baseline review reads the catalog; nothing else is written
+            print("[growth] growth_years is 0: growth is off; baseline_review.mode is as_needed, so phase growth "
+                  "writes the catalog and nothing else.")
+            cfg = load_config()
+            out_dir = resolve_work_path(GROWTH_PLAN_DIR)
+            os.makedirs(out_dir, exist_ok=True)
+            write_catalog(g, cfg, case_feeders(cfg)[0], out_dir)
+            return
         print("[growth] growth_years is 0: growth is off, phase growth skipped, nothing written.")
         return
     cfg = load_config()
@@ -549,7 +561,7 @@ def main():
     write_lines(summary_path, summary_lines, new_summary)
     print(f"[growth] plan written: {os.path.join(out_dir, GROWTH_PLAN_FILE)}; buildings new to a feeder: "
           f"{len(new_final)} ({', '.join(sorted(new_final)) or 'none'})")
-    if network_growth_on(g):
+    if network_growth_on(g) or review_on(g):
         write_catalog(g, cfg, feeders, out_dir)
 
 

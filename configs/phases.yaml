@@ -13,6 +13,7 @@ pre:
     - cmd: "{python} 0_download_smartds/scan_feeders.py --smartds-root {smart_ds_root} --max-feeders {max_feeders} --output {work_root}/parsed_loads.csv"
     - cmd: "{python} 0_download_smartds/generate_loads_pivot.py --input {work_root}/parsed_loads.csv --output {work_root}/parsed_loads_SUMMARY.csv"
     - cmd: "{python} smartds_repairs.py --topology-id {topology_id}"
+    - cmd: "{python} smartds_repairs.py --topology-id {topology_id} --substation"
   verify: pre
 
 "1":
@@ -136,6 +137,9 @@ mix_days:
   steps:
     - cmd: "{python} instantiate_circuits.py"
       cwd: 7_circuit_instantiation
+    # Baseline review (baseline_review in configs/growth.yaml). Under mode "off" it prints
+    # one line and writes nothing.
+    - cmd: "{python} baseline_review.py"
 
 "7c":
   steps:

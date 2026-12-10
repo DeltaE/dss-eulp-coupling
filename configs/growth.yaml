@@ -304,8 +304,9 @@ network_growth:
   # the bound, the peak and its step, and nothing is built in that round. The bound also
   # holds for the items of carry_forward and planned.
   # ASSUMPTION: 10 circuits or units. It is a backstop: a peak that calls for more
-  # parallel equipment than this comes from a solve that went wrong and is no plan. The
-  # largest count a balanced solve asked for in testing was 4 circuits.
+  # parallel equipment than this comes from a solve that went wrong and is no plan.
+  # Equipment in parallel beyond a handful of units on one element is not a planning
+  # choice.
   max_item_count: 10
   # The SMART-DS feeder folders whose LineCodes and transformer ratings a step may use:
   # region (every feeder folder under the folder that holds the topology's substation
@@ -329,3 +330,33 @@ network_growth:
 # ASSUMPTION: a new substation unit copies the largest transformer of the substation folder
 # and takes the same substation_limit_percent and sizing_percent. The substation transformer
 # is in no solved circuit, so its losses and its regulator are outside the power flow.
+
+# Baseline review: the network of each feeder is grown once, on its no-adoption circuit of
+# the data year, before any mix is solved. That circuit holds the buildings of the data
+# year on baseline heating, with no EV, no PV, no storage and no load growth, on the window
+# of the feeder's circuit folder of the first mix with 100 % baseline heating. The review
+# tests the planning limits (above) with its own voltage band and runs the as-needed rounds
+# of network growth with the steps, order, catalog, sizing_percent and max_item_count of
+# network_growth, and no planned round. What it builds becomes the starting network of
+# every circuit folder of the feeder. Its tables sit in <work_root>/baseline_review/, apart
+# from the network growth of the mixes. The rules are in README.md, section "Baseline
+# review".
+# ASSUMPTION: a feeder that is outside its limits before any adoption is repaired first, on
+# the building load of the data year, so that the network growth of a mix answers that mix
+# and the planning year alone. A utility plans such repairs on its own measured load.
+baseline_review:
+  # "off" | as_needed. "off": nothing of the review runs and nothing is written. as_needed:
+  # the review runs in Phase 7b, also with growth_years 0. Keep the quotes on "off": off
+  # without quotes is a boolean in YAML.
+  mode: "off"
+  # range_a | range_b: a band of planning_limits.voltage_bands (above, with its sources).
+  # A customer with any step below the low value of the band calls the regulator step.
+  # ASSUMPTION: the review repairs voltages below Range B, 0.9167 per unit, and counts the
+  # customers between Range B and Range A, 0.95 per unit, without repairing them. Range B
+  # is the wider of the two ANSI C84.1 service voltage bands, so the review builds only what
+  # the wider band calls for. range_a builds more regulators.
+  voltage_band: range_b
+  # Rounds of as-needed steps after the first solve, a whole number, 0 or above. 5: the
+  # upgrade iteration threshold of NREL DISCO, Upgrade Cost Analysis,
+  # https://natlabrockies.github.io/disco/analysis-workflows/upgrade-cost-analysis.html
+  max_rounds: 5

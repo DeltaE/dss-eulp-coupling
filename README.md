@@ -10,7 +10,7 @@ Each value has one owner:
 - `configs/local.yaml` holds the machine paths: `smart_ds_base`, `eulp_metadata_root`, `runs_root` and `evwatts_extract_dir` (see "EV cars"), `nhts_extract_dir`, `ev_profiles_dir`, `tariffs_dir` and `third_party_sources_dir` for the third-party inputs that `prepare_data.py` downloads (see "Prerequisites for a cold clone"), `openei_api_key_file` for the tariff fetch only (see "EV control"), and `nhts2017_csv_dir` and `evwatts_raw_dir` for the two extract scripts only. Copy it from `configs/local.yaml.example`.
 - A case file in `configs/cases/` names a topology, a donor and `execution.max_feeders`. `configs/topology_registry.yaml` and `configs/donor_registry.yaml` hold the values of each topology and donor, such as the feeder folder, the donor state and `eulp_download_date`.
 - `configs/defaults.yaml` holds the seasons, the phase order and `mixes_file`.
-- `configs/growth.yaml` holds the load growth settings: `growth_years` (default 0, growth off), the growth rates, the infill share, the companion businesses, the named loads and the planning limits (see "Load growth over planning years").
+- `configs/growth.yaml` holds the load growth settings: `growth_years` (default 0, growth off), the growth rates, the infill share, the companion businesses, the named loads, the planning limits (see "Load growth over planning years") and the baseline review (see "Baseline review").
 - `pipeline_config.yaml` holds the method parameters: `random_seed`, `skip_circuits`, `quota`, `matching_basis` (what Phase 3 compares, default `monthly_peak`, see "Pipeline Phases"), `eulp_release` (the ResStock and ComStock release names with their OEDI years `residential_year` and `commercial_year`, see "Settings from a caller"), `der_sizing` (PV and storage hosts, sizes and control, see "PV and storage"), `peak_day_rule` (default `per_circuit`; `per_group`, `given` and `per_substation` remain available, see "Peak-day rules"), `heating_label_unit` (default `building`; `customer` remains available, see "Heating labels and EV hosts"), `voltage_band` (the band for the load voltage summaries), `solve_check` and `protection_devices` (the check of every solve and the protection devices, see "Solve checks and protection devices"), `ev_cars`, `ev_home_window`, `ev_day` and `ev_work_share_case` (defaults `evwatts_sessions`, `true`, `typical` and `moderate`, see "EV cars"), and `ev_control` and `ev_valley_base` (defaults `valley_fill_feeder` and `buildings_only`, see "EV control").
 
 `run_case.py` resolves these files and passes the run values to each script as `PIPELINE_*` environment variables. `docs/workflow.md`, section 3.4, lists them. A script that reads a run value whose variable is not set exits 1 and names the variable. Run the pipeline through `run_case.py`.
@@ -21,19 +21,19 @@ The primary runnable scripts are state-agnostic.
 
 | Phase | Folder | Purpose |
 | --- | --- | --- |
-| pre | `0_download_smartds/` | Register the SMART-DS feeders, scan their loads and check them for the defects of the repairs. `download_smartds.py` downloads the feeders from OEDI outside the phases |
+| pre | `0_download_smartds/` | Register the SMART-DS feeders, scan their loads, check them for the defects of the repairs and check the topology's substation folder (see "The substation folder"). `download_smartds.py` downloads the feeders from OEDI outside the phases |
 | 0 | `0_experimental_design/` | Hold the fixed mixes (`mixes_fixed.yaml`). The mixes file is an input; https://github.com/DeltaE/j-uncertainty-grid-modernisation writes the mixes file of a designed experiment |
 | 1 | `1_data_provenance/` | Build state-specific EULP metadata CSVs |
 | 2 | `2_circuit_matching/` | Flatten SMART-DS feeders and review parquet matches |
 | 3 | `3_tolerance_matching/` | Match feeder loadshapes to EULP buildings, by monthly peaks or by annual energy (`matching_basis`). A loadshape that matches no building within the largest tolerance takes the buildings of the next 5 % step that matches |
 | 4 | `4_quota_assignment/` | Filter, stratify, and select representative buildings. A case with only homes or only businesses runs every phase; the Phase 3 and Phase 4 files of the sector without loads hold a header and no rows |
-| growth | `growth_plan.py` | Plan the load growth of the planning year from `configs/growth.yaml`. Writes nothing with `growth_years: 0` |
+| growth | `growth_plan.py` | Plan the load growth of the planning year from `configs/growth.yaml`. Writes nothing with `growth_years: 0`, apart from the catalogue when the baseline review is on |
 | 5a | `5a_eulp_downloads/` | Download EULP parquet profiles from OEDI |
 | 5b | `5b_profile_generation/` | Build baseline, dm and uncontrolled peak-day parquet slices |
 | 5c | `5c_csv_conversion/` | Convert daily parquet slices to OpenDSS CSV loadshapes |
 | 5d | `5d_scenario_controls/` | Pick each building's dm and uncontrolled (un) profile. dm is a heat pump that keeps a fuel backup: ResStock upgrade 4 (upgrade 1 for a home heated by electricity, to which upgrade 4 does not apply), ComStock upgrade 2 or 9. un is a heat pump with electric backup: ResStock upgrade 1, ComStock upgrade 1 or 8 |
 | 6 | `6_kvar_preparation/` | Prepare kvar ratios and kvar CSV loadshapes |
-| 7 | `7_circuit_instantiation/` | Instantiate circuits and run OpenDSS batches |
+| 7 | `7_circuit_instantiation/` | Instantiate circuits, review the baseline network when `baseline_review` is on, and run OpenDSS batches |
 | 8 | `8_results_analysis/` | Aggregate monitor outputs and append experiment outputs |
 
 The upgrade names are in the OEDI lookup files of each release: https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2024/resstock_tmy3_release_2/upgrades_lookup.json and https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/2024/comstock_amy2018_release_1/upgrades_lookup.json. The code keys stay `dm`, `uncontrolled` and `demand_management`.
@@ -61,6 +61,8 @@ The pipeline resolves two SMART-DS topologies under `smart_ds_base`. Each provid
 
 - `GSO/urban-suburban/` (feeder `uhs13_1247`)
 - `AUS/P2U/` (feeder `p2uhs12_1247`)
+
+The folder `<feeder>` holds the feeder folders and the substation's own `.dss` files. Stage both (see "The substation folder").
 
 Place the four EULP baseline metadata CSVs at these paths under `eulp_metadata_root`:
 
@@ -117,6 +119,8 @@ Verified again on 2026-12-02: a fresh clone at `a5ace35`, with the third-party i
 
 Verified again on 2026-12-07: a fresh clone at `120c169`, with the solve checks, the service transformer cap, the protection setting and the item bound at their defaults, reproduced the eight case-seasons against the run tree of the record above; of the 357,660 files compared, 357,588 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`, while the 96 `solve_steps.csv` files of the new tree, one per solve, have no counterpart, because the deploy did not write a step table before. A fresh clone at `5ae15b6`, with matching by annual energy added and off by default, then reproduced the eight case-seasons against that tree; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the same 16, eight and 48 files of the three classes.
 
+Verified again on 2026-12-08: a fresh clone at `6283a60`, with the substation check in phase `pre` and the baseline review off by default, reproduced the eight case-seasons against the tree of `5ae15b6` in the record above; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the 16 `run_log.txt` files, eight of which now also record the step of the substation check and the step of the baseline review, the eight `resolved_case.yaml` files, which record the commit and the start time, and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`. No file was in one tree only.
+
 ## Run Sequence
 
 `run_case.py` runs every phase with the `PIPELINE_*` variables set. To run one phase by hand, run it through `run_case.py` from the repository root. `--phase <id>` runs that phase in the existing workspace:
@@ -128,7 +132,7 @@ python run_case.py --case <case> --phase <id> --season <season>
 `--all` runs these phases in this order:
 
 ```powershell
-python run_case.py --case <case> --phase pre --season <season>          # SMART-DS registry and load scan
+python run_case.py --case <case> --phase pre --season <season>          # SMART-DS registry, load scan and checks
 python run_case.py --case <case> --phase 1 --season <season>            # EULP metadata
 python run_case.py --case <case> --phase 2 --season <season>            # circuit matching
 python run_case.py --case <case> --phase 3 --season <season>            # tolerance matching
@@ -144,7 +148,7 @@ python run_case.py --case <case> --phase 6 --season <season>            # kvar p
 python run_case.py --case <case> --phase 6_variants --season <season>   # kvar preparation, DM and uncontrolled
 python run_case.py --case <case> --phase mix_days --season <season>     # circuit days and their profiles; nothing under per_group
 python run_case.py --case <case> --phase 7a --season <season>           # profile bridge and mixes copy
-python run_case.py --case <case> --phase 7b --season <season>           # circuit instantiation
+python run_case.py --case <case> --phase 7b --season <season>           # circuit instantiation and baseline review
 python run_case.py --case <case> --phase 7c --season <season>           # OpenDSS runs
 python run_case.py --case <case> --phase 8 --season <season>            # aggregation and results
 ```
@@ -208,6 +212,21 @@ Phase `pre` stops with a `[FAIL]` line that names the feeder and says what contr
 `smartds_repairs: true` in `pipeline_config.yaml` turns the repairs on. A caller turns them off with `smartds_repairs: false` in the `pipeline_config.yaml` of its `--settings` folder. Phase `pre` then prints one line and reads no feeder file, Phase 7b writes tables with a header only, and every feeder runs as released.
 
 Phase 8 rates a head on a regulator by the kVA of the regulator's first winding and keeps the head columns of a line head (see `docs/outputs.md`).
+
+## The substation folder
+
+The substation folder of a topology is the folder that holds its feeder folders, `<smart_ds_base>/<smart_ds_relpath>/<circuit_folder>`, for example `GSO/urban-suburban/base_timeseries/opendss/uhs13_1247/`. The SMART-DS release keeps the substation's own files there, beside the feeder folders, for example https://oedi-data-lake.s3.amazonaws.com/SMART-DS/v1.0/2018/GSO/urban-suburban/scenarios/base_timeseries/opendss/uhs13_1247/Transformers.dss (one transformer of 40,000 kVA) and https://oedi-data-lake.s3.amazonaws.com/SMART-DS/v1.0/2018/GSO/urban-suburban/scenarios/base_timeseries/opendss/uhs13_1247/Regulators.dss (one RegControl with `ptratio=60.0`, `band` 1.992 and `vreg` 123.6). A run reads two things from the folder:
+
+- The transformers of `Transformers.dss`. Phase 8 sums their kVA as the substation rating of `substation_limits.csv`, and phase `growth` writes them into the catalogue (see "Planning limits" and "The catalogue").
+- The `vreg`, `band` and `ptratio` of its first RegControl. A line voltage regulator of network growth takes them (see "The steps").
+
+Phase `pre` checks the folder in every run, read only, with `smartds_repairs.py --topology-id <topology_id> --substation`. `smartds_repairs: false` does not turn the check off.
+
+- A folder without a Transformer with a kVA stops the run with `[FAIL]` and exit 1. The line names the folder.
+- A folder without a RegControl with `vreg`, `band` and `ptratio` stops the run with `[FAIL]` and exit 1 when a setting of the run needs it: network growth is on (`growth_years` above 0 and `network_growth.mode` other than `"off"`) or the baseline review is on (`baseline_review.mode: as_needed`), with `regulator` in `network_growth.steps`, or with `new_feeder` in the steps under `new_feeder_regulator: copy`. The line names the folder and the setting. In any other run the check prints one `[WARN]` line and the run goes on.
+- A folder with both prints one line: the count and the kVA of the transformers, and the three RegControl values.
+
+A tree that was staged feeder folder by feeder folder has an empty substation folder. Place the release files of the substation folder in it before a run.
 
 ## Peak-day rules
 
@@ -445,6 +464,7 @@ One run is one planning year in one workspace. A study of several years runs eac
 | `planning_limits.voltage_bands` | `range_a`, `range_b` | The two ANSI C84.1 bands |
 | `planning_limits.line_limit_percent`, `head_limit_percent`, `transformer_limit_percent`, `substation_limit_percent` | percent; default 100 | The loading limits |
 | `network_growth` | a map; default mode `as_needed` | The keys of network growth (see "Network growth") |
+| `baseline_review` | a map; default mode `"off"` | The keys of the baseline review (see "Baseline review") |
 
 ### Rates and factors
 
@@ -531,7 +551,7 @@ With growth on, the Phase 7 deploy reports the planning limits of the grown circ
 - `voltage_band`: customers with any step below the low value or above the high value. EV legs are left out. `repository` is `voltage_band` of `pipeline_config.yaml`. `range_a` is 0.95 to 1.05 and `range_b` is 0.9167 to 1.0583, the ANSI C84.1 service voltages of 114 to 126 V and 110 to 127 V on a 120 V base (USDA Rural Utilities Service Bulletin 1724D-113, Table 1, https://rd.usda.gov/sites/default/files/UEP_Bulletin_1724D-113.pdf; Bulletin 1724D-114, Table 2, https://www.rd.usda.gov/files/UEP_Bulletin_1724D-114.pdf; Pacific Power, Power Quality Standards 1C.2.1, Table 1, https://www.pacificpower.net/content/dam/pcorp/documents/en/pp-rmp/power-quality-standards/1C_2_1_PF.pdf). The setting never changes the existing voltage summaries.
 - `line_limit_percent` and `transformer_limit_percent`: 100 percent of the rating (Abraham and Ghosh, DISCO slides, NREL/PR-6A40-89565, slides 13 to 15, https://nrel.gov/docs/fy24osti/89565.pdf). A second sourced value for lines is 75 percent of the thermal rating as the planning rating of conductors (City of Riverside Public Utilities, Distribution Design Manual, DDM-1 Feeder Systems, section 1.2 J, https://www.tellusventure.com/downloads/riverside/DDM-1%20Feeder%20Systems%20.pdf).
 - `head_limit_percent`: the head is tested by two measures. The row `head` is the peak kVA of each head against its own rating, `rating_kva` of `heads.csv`. With one head that rating is `feeder_head_kva`, the value of Phase 8; with several heads `feeder_head_kva` is the sum of their ratings. The row `head_phase` is the largest phase current of the head line over all steps against the `normamps` of its LineCode. `heads.csv` lists both for every head. A head on a regulator is rated by the kVA of the regulator's first winding, and its `normamps` is that kVA / (sqrt(3) x the kV of its first winding) for three phases; its phase currents leave out the neutral conductor.
-- `substation_limit_percent`: the head power of the case's circuits for one mix, summed step by step, against the substation rating. The rating is the sum of the kVA of the transformers in the topology's substation folder, the folder that holds the feeder folders. ASSUMPTION: the feeder head and the substation transformer take the same 100 percent of their rating as lines and service transformers; a utility that keeps a reserve for switching sets a lower value, and more circuits are then over their limit.
+- `substation_limit_percent`: the head power of the case's circuits for one mix, summed step by step, against the substation rating. The rating is the sum of the kVA of the transformers in the topology's substation folder, the folder that holds the feeder folders. Phase `pre` stops a run whose substation folder holds no such transformer (see "The substation folder"). ASSUMPTION: the feeder head and the substation transformer take the same 100 percent of their rating as lines and service transformers; a utility that keeps a reserve for switching sets a lower value, and more circuits are then over their limit.
 - Each block gets the line distance from the source bus to its attach bus, the lowest voltage at its customers, the highest loading on the lines from the source bus to its attach bus, and whether either is outside its limit.
 
 ### Phase and outputs
@@ -546,7 +566,7 @@ A caller that overrides `phase_order` in `defaults.yaml` adds `growth` after `4`
 
 Load growth grows the load of a planning year. Network growth makes the network grow with its load. Expansion is a new feeder from the substation. Reinforcement is a rebuilt line or second circuits, a replaced or parallel service transformer, a larger rating of a SMART-DS voltage regulator, or a line voltage regulator. Phase rebalancing can run first; it builds nothing. The planning limits tell the run when the network has to grow. The run reports what it built as quantities. It holds no costs.
 
-Network growth runs inside the Phase 7 deploy of each circuit folder, with growth on and `network_growth.mode` other than `"off"`. The tracked mode is `as_needed`, so a run with `growth_years` above 0 grows its network unless the caller sets `mode: "off"`. With `growth_years: 0` nothing of it runs and nothing is written. Nothing is drawn: every choice is computed from the last solve, with ties broken by element name, so the same inputs give the same outputs.
+Network growth runs inside the Phase 7 deploy of each circuit folder, with growth on and `network_growth.mode` other than `"off"`. The baseline review runs the same steps once per feeder before any mix, with growth on or off (see "Baseline review"). The tracked mode is `as_needed`, so a run with `growth_years` above 0 grows its network unless the caller sets `mode: "off"`. With `growth_years: 0` nothing of it runs and nothing is written. Nothing is drawn: every choice is computed from the last solve, with ties broken by element name, so the same inputs give the same outputs.
 
 ```yaml
 # my_settings/growth.yaml: year 10, report the limits and build nothing
@@ -579,7 +599,7 @@ Existing equipment is touched only when it is over its limit. New and rebuilt eq
 | `head_metric` | `largest_phase`, `three_phase_kva`; default `largest_phase` | The measure of a head against `head_limit_percent` |
 | `sizing_percent` | above 0, at most 100; default 75 | The loading of new and rebuilt equipment at the peak that called for it |
 | `max_rounds` | whole number, 0 or above; default 5 | Rounds of as-needed steps after round 0 |
-| `max_item_count` | whole number above 0, or `null`; default 10 | The largest count of circuits a `reconductor` item, or of units a `service_transformer` item, may ask for. `null`: no bound. It also holds for the items of `carry_forward` and `planned`. ASSUMPTION: 10 is a backstop; a peak that calls for more parallel equipment comes from a solve that went wrong. The largest count a balanced solve asked for in testing was 4 circuits |
+| `max_item_count` | whole number above 0, or `null`; default 10 | The largest count of circuits a `reconductor` item, or of units a `service_transformer` item, may ask for. `null`: no bound. It also holds for the items of `carry_forward` and `planned`. ASSUMPTION: 10 is a backstop; a peak that calls for more parallel equipment comes from a solve that went wrong. Equipment in parallel beyond a handful of units on one element is not a planning choice |
 | `catalog` | `region`, `substation`, `feeder`; default `region` | The SMART-DS feeder folders whose LineCodes and transformer ratings a step may use |
 | `carry_forward` | `null` or a path | A `network_growth_built.yaml` of an earlier planning year or of the other season of the same case |
 | `planned` | a list of items | Items in the format of `network_growth_built.yaml` |
@@ -630,7 +650,7 @@ Worked example. A three-phase medium-voltage overhead line with a code of 200 A 
 
 **Regulator ratings (`regulator_rating`).** Every SMART-DS voltage regulator over its limit takes a larger rating. A regulator is over when its row of `loading_transformers.csv` exceeds `transformer_limit_percent`, or when it is a head whose measure exceeds `head_limit_percent`. A line regulator of network growth is left out. For a peak of S kVA, the rule takes, among the catalogue ratings of its class (its phases and winding voltages) above its kVA, the smallest with kVA x `sizing_percent` / 100 at or above S. If none is, it takes the largest when S is within `transformer_limit_percent` of it. The catalogue statement of that rating replaces the regulator's statement in place, under its own name and on its own buses; its RegControl names it and stays as it is. If no rating passes, nothing is built, and the run writes one note per circuit folder with the regulator, its percent and its class. ASSUMPTION: a regulator is never paralleled, because two regulators in parallel need coordinated controls the release does not give. The catalogue reads the feeder folders as released, so a regulator whose winding kV `regulator_settings_from_voltage` rewrote may find no rating of its class.
 
-**Line voltage regulator.** It applies when customers are under the band. The rule takes the head that feeds the most of them. The line is the deepest medium-voltage line on the path of every one of them, from the source bus to the customer's service transformer primary, or to its own bus at medium voltage. The step does not apply to a head whose line found this way starts at the source bus, already carries a regulator of network growth, or starts at a bus fed by any voltage regulator; the next head is tried. Nor does it apply when a voltage regulator, of SMART-DS or of network growth, sits between that line and any of those customers. The run then writes a note that names the head, the regulator nearest the line and the count of those customers behind it, and the next head is tried. The regulator sits at the upstream end of the line: a new bus `<upstream bus>_ngreg<k>`, the line's upstream end moved to it, and per phase one single-phase two-winding transformer with a RegControl on its winding 2. Both windings are at base kV / sqrt(3) and the kVA is the line's `normamps` x base kV / sqrt(3). A line with second circuits moves with them, and the regulator takes their summed `normamps`. On a line of 1 m or less, a switch, fuse or recloser, the regulator takes the rating of the conductor beside it: the largest of the line's own summed `normamps` and, for each branch at either end of the line, the summed `normamps` of the branch's medium-voltage lines longer than 1 m. The rating is read on the circuit of the round the regulator is built in. One regulator is built per round. ASSUMPTION: the regulator takes XHL 0.01 and %LoadLoss 0.01, the values of the regulator of the IEEE 13 node test case distributed with OpenDSS (https://github.com/dss-extensions/electricdss-tst/blob/master/Version8/Distrib/IEEETestCases/13Bus/IEEE13Nodeckt.dss), and the `vreg` and `band` of the substation regulator of its SMART-DS topology, with the OpenDSS default taps and delays. It takes the `ptratio` of that regulator when it is within 1 percent of the unit's winding kV x 1000 / 120, and that value otherwise, since OpenDSS divides the winding voltage by `ptratio` and holds the result at `vreg`, whose default is 120 V (https://opendss.epri.com/Properties23.html); the run then prints one `[growth]` line with both values. A regulator with line-drop compensation would hold a different voltage downstream. A substation folder without a RegControl makes the step not apply.
+**Line voltage regulator.** It applies when customers are under the band. The rule takes the head that feeds the most of them. The line is the deepest medium-voltage line on the path of every one of them, from the source bus to the customer's service transformer primary, or to its own bus at medium voltage. The step does not apply to a head whose line found this way starts at the source bus, already carries a regulator of network growth, or starts at a bus fed by any voltage regulator; the next head is tried. Nor does it apply when a voltage regulator, of SMART-DS or of network growth, sits between that line and any of those customers. The run then writes a note that names the head, the regulator nearest the line and the count of those customers behind it, and the next head is tried. The regulator sits at the upstream end of the line: a new bus `<upstream bus>_ngreg<k>`, the line's upstream end moved to it, and per phase one single-phase two-winding transformer with a RegControl on its winding 2. Both windings are at base kV / sqrt(3) and the kVA is the line's `normamps` x base kV / sqrt(3). A line with second circuits moves with them, and the regulator takes their summed `normamps`. On a line of 1 m or less, a switch, fuse or recloser, the regulator takes the rating of the conductor beside it: the largest of the line's own summed `normamps` and, for each branch at either end of the line, the summed `normamps` of the branch's medium-voltage lines longer than 1 m. The rating is read on the circuit of the round the regulator is built in. One regulator is built per round. ASSUMPTION: the regulator takes XHL 0.01 and %LoadLoss 0.01, the values of the regulator of the IEEE 13 node test case distributed with OpenDSS (https://github.com/dss-extensions/electricdss-tst/blob/master/Version8/Distrib/IEEETestCases/13Bus/IEEE13Nodeckt.dss), and the `vreg` and `band` of the substation regulator of its SMART-DS topology, with the OpenDSS default taps and delays. It takes the `ptratio` of that regulator when it is within 1 percent of the unit's winding kV x 1000 / 120, and that value otherwise, since OpenDSS divides the winding voltage by `ptratio` and holds the result at `vreg`, whose default is 120 V (https://opendss.epri.com/Properties23.html); the run then prints one `[growth]` line with both values. A regulator with line-drop compensation would hold a different voltage downstream. A substation folder without a RegControl makes the step not apply; phase `pre` stops a run with this step on such a folder (see "The substation folder").
 
 **A head on a voltage regulator.** When Monitor m1 watches a voltage regulator, the regulator is a head of its own: its upstream bus is the bus of its first winding, its downstream bus the bus of its second winding, and its `normamps` and phase currents are those of its row of `heads.csv`. Phase rebalancing, rebuilt lines, service transformers and line regulators work behind it as on any feeder. The head is no line to rebuild; `regulator_rating` may give it a larger rating. `new_feeder_regulator` sets the new feeder of such a circuit:
 
@@ -672,8 +692,73 @@ Per circuit folder, in `ModifiedCircuitData/`: `network_growth_rounds.csv` (one 
 - A new feeder at an existing switch: DDM-1 sections 1.1 A and 1.2 E (sectionalizing and tie switches carry load transfers).
 - The regulator model: the IEEE 13 node test case distributed with OpenDSS, URL above.
 
+## Baseline review
+
+Some feeders are outside a planning limit before any adoption. On the building load of the data year a customer is below the voltage band, or a line or a transformer is over its rating. The network growth of a mix then repairs the circuit as built and answers the mix in the same rounds, and its tables do not tell the two apart. The baseline review grows the network of each feeder once, on its no-adoption circuit of the data year, before any mix is solved. What the review builds becomes the starting network of every circuit folder of the feeder. Its tables sit apart from the network growth of the mixes.
+
+`baseline_review` in `configs/growth.yaml` holds three keys. The tracked mode is `"off"`: nothing of the review runs, nothing is written, and every output equals a run without the block. A caller turns the review on in the `growth.yaml` of its `--settings` folder. The review runs with load growth on and with `growth_years: 0`.
+
+```yaml
+# my_settings/growth.yaml: the review alone, without load growth
+baseline_review:
+  mode: as_needed
+```
+
+| Key | Values | Meaning |
+| --- | --- | --- |
+| `mode` | `"off"`, `as_needed`; default `"off"` | `"off"`: no review. `as_needed`: the review runs in Phase 7b. Keep the quotes on `"off"`: `off` without quotes is a boolean in YAML |
+| `voltage_band` | `range_a`, `range_b`; default `range_b` | The band of `planning_limits.voltage_bands` that the review tests customers against. A customer with any step below its low value calls the regulator step |
+| `max_rounds` | whole number, 0 or above; default 5 | Rounds of as-needed steps after the first solve. 5 is the upgrade iteration threshold of NREL DISCO (https://natlabrockies.github.io/disco/analysis-workflows/upgrade-cost-analysis.html), as for `network_growth.max_rounds` |
+
+`run_case.py` checks the three keys before any phase and stops with one `[FAIL]` line on a bad value. It also stops when the review is on and the mixes file holds no mix with 100 % baseline heating.
+
+- ASSUMPTION: a feeder that is outside its limits before any adoption is repaired first, on the building load of the data year, so that the network growth of a mix answers that mix and the planning year alone. A utility plans such repairs on its own measured load.
+- ASSUMPTION: the review repairs voltages below Range B, 0.9167 per unit, and counts the customers between Range B and Range A, 0.95 per unit, without repairing them. Range B is the wider of the two ANSI C84.1 service voltage bands (see "Planning limits"), so the review builds only what the wider band calls for. `range_a` builds more regulators.
+
+### The no-adoption circuit
+
+- The circuit holds the buildings of the data year on baseline heating, with no EV, no PV and no storage. It is not the `baseline` mix of `0_experimental_design/mixes_fixed.yaml`, which holds EVs, PV and storage.
+- The baseline mix is the first mix of the mixes file with 100 % baseline heating. The review solves the window of the feeder's circuit folder of that mix: its day X, its `horizon_days` and its building profiles.
+- With load growth off, the circuit is the feeder as Phase 7b made it for that circuit folder. It is the circuit that the EV base solve of that folder holds under `ev_valley_base: buildings_only`.
+- With load growth on, the load is still that of the data year. The review copies the SMART-DS files of the feeder again, repairs them as Phase 7b does, and writes `Loads.dss` again from `Loads_original.dss` without a growth factor. The circuit then holds no new customer. The window stays that of the baseline mix's circuit folder, so under `peak_day_rule: per_circuit` day X is the peak day of the grown curve.
+
+### What the review does
+
+Phase 7b runs `baseline_review.py` after `instantiate_circuits.py`. For each feeder of the case:
+
+1. It builds the no-adoption circuit in `<ws>/baseline_review/<circuit folder of the baseline mix>/` and solves it with the Phase 7 deploy, with the solve check of every solve (see "Solve checks and protection devices"). A failed first solve ends the run with `[FAIL]`.
+2. It tests the limits of "What is tested": customers against the low value of the review's band, and lines, heads and transformers against the planning limits.
+3. It runs the as-needed rounds of network growth, up to the review's `max_rounds`, with the `steps`, their order, the `catalog`, `sizing_percent` and `max_item_count` of `network_growth`. The steps are those of "The steps", as they are. The review has no planned round and reads no `carry_forward`.
+4. A failed solve check in a round undoes the step of that round and ends the rounds, as in network growth.
+5. It builds the review's items on the feeder files of every circuit folder of the feeder, `<circuit>/<feeder>/`, before Phase 7c. Every solve of the deploy copies those files, so the EV base solve, a storage view solve and round 0 of every mix start from the reviewed network, and every table of a circuit folder describes it. The network growth of a mix then works on top, with its own rounds and tables. `network_growth.csv` of a circuit folder lists only the items of that folder's own growth.
+
+A limit that the steps cannot clear never stops the run. Each customer still below the review's band is listed as unmet. One `[WARN]` line per feeder gives their count, the lowest voltage and the reason, and the run goes on with the reviewed network. Customers below Range A and within the review's band are counted and not repaired.
+
+Three other phases follow the setting:
+
+- Phase `growth` writes the catalogue when the review is on. With `growth_years: 0` it writes `<ws>/growth/network_catalog.json` and nothing else.
+- Phase `pre` stops a run with the review on when the substation folder lacks the RegControl that a step of `network_growth.steps` reads (see "The substation folder").
+- Phase 8 reads the heads of every circuit when the review is on, with load growth on or off. A new feeder of the review then counts in `feeder_head_kva` and in the data rows of `aggregate_m1.csv` and `aggregate_m2.csv`.
+
+### Outputs of the review
+
+The review writes one folder per feeder, `<ws>/baseline_review/<circuit folder of the baseline mix>/`, with five tables beside the files of its deploy:
+
+- `baseline_review_rounds.csv`: one row per round, with the columns of `network_growth_rounds.csv`. Round 0 is the first solve of the no-adoption circuit.
+- `baseline_review_items.csv`: one row per built item, with the columns of `network_growth.csv`.
+- `baseline_review_built.yaml`: the items in the format of `network_growth_built.yaml`, each with `mix: all`.
+- `baseline_review_limits.csv`: one row per limit, `customers_below_band`, `customers_below_range_a`, `line`, `head`, `head_phase` and `transformer`, with the count before the review, the count after, the worst element and its value after, and a reason when the limit is still over. The reason is `no step applied` with the notes of the steps, `rounds ended: max_rounds is <n>`, or `solve check failed` with the step and the round.
+- `baseline_review_unmet.csv`: one row per customer still below the review's band, with its lowest voltage, its service transformer, the line nearest it and the reason.
+
+Each circuit folder gets `baseline_review_items.csv`, one row per item built on its feeder files. `<ws>/baseline_review/run_log.txt` holds the lines of the review's deploys and, per feeder, one line with the items built and the counts before and after. Phase 7b prints that line too. `docs/outputs.md` lists the columns.
+
 ## Known limitations
 
+- The baseline review uses the steps of network growth as they are. The regulator step builds one line regulator on the deepest line that every customer under the band shares. When that line already carries a regulator, no step applies, and the customers still under the band stay in `baseline_review_unmet.csv`.
+- The baseline review rebuilds a line with the next larger LineCode by `normamps` alone. A code with a larger rating can have more resistance, so the voltage beyond a rebuilt line can fall, and the count of customers below Range A can rise in the review.
+- The baseline review solves one window, that of the baseline mix's circuit folder. A limit that is over only on the day of another mix is left to the network growth of that mix.
+- The items of the baseline review are built again on each circuit folder, as `carry_forward` builds an item. A line regulator on a line of 1 m or less reads its rating on the circuit it is built on, so with load growth on its kVA in a circuit folder can differ from the kVA in `baseline_review_items.csv` of the review.
+- The loading tables of a circuit folder mark in `built` only what that folder's own network growth built. What the review built is in `<circuit>/baseline_review_items.csv`.
 - Network growth runs its steps in a fixed order. The result is a rule-based plan and no least-cost plan.
 - Network growth builds no new substation. Substation transformer units are records, and the power flow does not hold them.
 - Network growth reports quantities. It holds no costs.
@@ -684,6 +769,8 @@ Per circuit folder, in `ModifiedCircuitData/`: `network_growth_rounds.csv` (one 
 - `solve_check.max_iterations` changes the path of a solve. A step that converges under a higher limit can leave a later step slow, so the flagged steps of two limits can differ.
 - `service_transformer_cap` measures each host alone against the whole kVA of its transformer, so hosts that share a transformer can together exceed it. A host with no service transformer or with several is not capped.
 - `protection_devices: hold` disables every Fuse, Recloser and Relay, so the solve shows no fault clearing and no protection coordination. Under `operate`, the tables of a solve in which a device opened leave out the demand of the loads behind it, and the `[WARN]` line is the only sign.
+- `protection_devices: hold` acts on every solve of the deploy, the storage view solve and the EV base solve included, so the battery schedules are planned with every load supplied.
+- On Windows a long `runs_root` can push the names of the monitor exports past the path limit of 260 characters (https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation). The deploy then stops with "Expected monitor export CSV(s) not found" and does not name the path.
 - Under `storage_rule: simple` or `tuned` with `storage_view: feeder`, the live storage controller watches the first head only after a new feeder is built.
 - Under `storage_rule: simple` or `tuned` with `storage_view: transformer` or `building`, each storage controller watches its transformer or line by name. When network growth adds parallel units to that transformer or second circuits to that line, the controller sees the flow of the original element only, and no `[WARN]` line says so.
 - Phase rebalancing balances the head at one step, its peak step.

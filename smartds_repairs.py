@@ -55,6 +55,19 @@ every repair off.
 
 Script use (phase pre, from the repository root with the PIPELINE_* variables set):
     python smartds_repairs.py --topology-id <topology_id>
+
+The substation check (phase pre, a step of its own; the repairs setting does not turn it
+off):
+    python smartds_repairs.py --topology-id <topology_id> --substation
+It reads the topology's substation folder, the folder that holds the feeder folders
+(smart_ds_root), as its readers do: Phase 8 rates the substation by the transformers of
+its Transformers.dss, and phase growth writes those transformers and the vreg, band and
+ptratio of its first RegControl into the catalog of network growth
+(network_growth.substation_record). A folder without a Transformer with a kVA stops every
+run with [FAIL]. A folder without a RegControl with vreg, band and ptratio stops the run
+when a setting needs it (regcontrol_need: network growth or the baseline review, with a
+step that reads it) and prints one [WARN] line otherwise. A folder with both prints one
+line.
 """
 import argparse
 import csv
@@ -67,8 +80,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "7_circuit_instantiation" / "deployer_modules"))
+sys.path.append(str(REPO_ROOT / "7_circuit_instantiation"))  # heating_split, for network_growth
 from ev_control import _PROP_RE, _array, _bus
 from pipeline_utils import load_config, load_feeder_registry, resolve_config_path, smartds_repairs_on
+from pipeline_utils import growth_settings, load_growth, network_growth_on
+from baseline_review import review_on
 
 # ASSUMPTION: basekV and the transformer voltage are compared at 2 decimals, because the
 # release writes a line-to-neutral rating with 3 decimals (14.434 kV for a 25 kV system
@@ -573,11 +589,74 @@ def case_feeders(cfg):
     return feeders
 
 
+def regcontrol_need(g):
+    """The setting of the checked growth settings g that makes the run read the RegControl
+    of the substation folder, as text, or None when no setting does. Network growth
+    (growth on and network_growth.mode other than "off") and the baseline review
+    (baseline_review.mode as_needed) read it with regulator in network_growth.steps, or
+    with new_feeder in the steps under new_feeder_regulator copy."""
+    ng = g["network_growth"]
+    if not (network_growth_on(g) or review_on(g)):
+        return None
+    if "regulator" in ng["steps"]:
+        return "network_growth.steps holds regulator"
+    if "new_feeder" in ng["steps"] and ng["new_feeder_regulator"] == "copy":
+        return "network_growth.steps holds new_feeder under new_feeder_regulator: copy"
+    return None
+
+
+def substation_lines(folder, texts, need):
+    """(exit code, lines to print) of the substation check. folder: the substation folder
+    as printed; texts: {file name, lower case: text} of its .dss files; need:
+    regcontrol_need. No Transformer with a kVA: one [FAIL] line, exit 1. No RegControl
+    with vreg, band and ptratio: one [FAIL] line and exit 1 with need, one [WARN] line
+    without. Both present: one [substation] line."""
+    import network_growth
+    record = network_growth.substation_record(texts)
+    units, reg = record["transformers"], record["regcontrol"]
+    has = f"Transformers with a kVA: {len(units)} ({', '.join(format(u['kva'], 'g') for u in units)} kVA)"
+    lines, code = [], 0
+    if not units:
+        lines.append(f"[FAIL] substation folder {folder} holds no Transformer with a kVA. Phase 8 rates the "
+                     f"substation by the transformers of this folder and phase growth reads them for the catalog "
+                     f"of network growth (README, \"Planning limits\"). Place the .dss files of the substation "
+                     f"folder beside its feeder folders.")
+        code = 1
+    if reg is None:
+        lacks = f"substation folder {folder} holds no RegControl with vreg, band and ptratio"
+        if need:
+            lines.append(f"[FAIL] {lacks}. {need} in growth.yaml, and a line regulator of network growth takes "
+                         f"those three values from this folder (README, \"Network growth\").")
+            code = 1
+        else:
+            lines.append(f"[WARN] {lacks}{'; ' + has if units else ''}. No setting of this run reads "
+                         f"the RegControl; the regulator step of network growth needs it.")
+    elif units:
+        lines.append(f"[substation] {folder}: {has}; RegControl vreg {reg['vreg']:g}, band {reg['band']:g}, "
+                     f"ptratio {reg['ptratio']:g}.")
+    return code, lines
+
+
+def check_substation(topology_id):
+    """The substation check of phase pre (module docstring). Returns the exit code."""
+    g = growth_settings(load_growth(), topology_id)
+    folder = resolve_config_path(load_config()["smart_ds_root"])
+    texts = {name.lower(): text for name, text in read_texts(folder).items()} if folder.is_dir() else {}
+    code, lines = substation_lines(folder.as_posix(), texts, regcontrol_need(g))
+    for line in lines:
+        print(line)
+    return code
+
+
 def main():
     parser = argparse.ArgumentParser(description="Phase pre: check the feeders of the case for the "
                                                  "defects of the SMART-DS release (read only).")
     parser.add_argument("--topology-id", required=True)
-    parser.parse_args()  # the command of phase pre names the topology; the check needs no setting of it
+    parser.add_argument("--substation", action="store_true",
+                        help="check the topology's substation folder instead (read only)")
+    args = parser.parse_args()  # the command of phase pre names the topology; the repairs need no setting of it
+    if args.substation:
+        return check_substation(args.topology_id)
     cfg = load_config()
     if not smartds_repairs_on(cfg):
         print("[repair] smartds_repairs is false in pipeline_config.yaml: no feeder is checked and no repair "
