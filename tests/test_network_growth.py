@@ -180,6 +180,12 @@ def _raises(fn, *args):
 # ---------------------------------------------------------------------------
 # Settings (N1 to N3)
 # ---------------------------------------------------------------------------
+def test_tracked_max_rounds_are_a_backstop_of_50():
+    # the rounds end when no step applies; max_rounds of both blocks is a backstop
+    assert DEFAULTS["network_growth"]["max_rounds"] == 50
+    assert DEFAULTS["baseline_review"]["max_rounds"] == 50
+
+
 def test_tracked_network_growth_block():
     g = growth_settings(DEFAULTS)
     assert g["network_growth"] == {
@@ -189,7 +195,7 @@ def test_tracked_network_growth_block():
         "regulator_units": DEFAULTS["network_growth"]["regulator_units"],
         "new_feeder_regulator": "copy",
         "rebalance_phases": False, "open_point": "switch", "head_metric": "largest_phase", "sizing_percent": 75,
-        "max_rounds": 5, "max_item_count": 10, "catalog": "region", "carry_forward": None, "planned": []}
+        "max_rounds": 50, "max_item_count": 10, "catalog": "region", "carry_forward": None, "planned": []}
     assert tuple(g["network_growth"]["steps"]) == ng.STEPS + ng.VOLTAGE_STEPS
     units = {u["kv"]: u["amps"] for u in g["network_growth"]["regulator_units"]}
     assert sorted(units) == [2.5, 5.0, 7.96, 13.8, 14.4, 19.92]
@@ -1844,7 +1850,7 @@ def test_order_and_reasons_of_the_voltage_steps():
     assert ng.point_reasons("none", NG, state) == {"load_c1": "no step applies: " + "; ".join(
         [notes[0], state["why"]["load_c1"][1], state["why"]["load_c1"][2]])}
     # the rounds ended with a step that still applies, or a solve failed: one reason for every limit and point
-    ended = "rounds ended: max_rounds is 5, and the step voltage_feeder still applies (1 items)"
+    ended = "rounds ended: max_rounds is 50, and the step voltage_feeder still applies (1 items)"
     assert ng.end_reason("rounds", NG, "voltage_feeder", 1) == ended and ng.end_reason("none", NG) == ""
     assert set(ng.limit_reasons("rounds", NG, state, "voltage_feeder", 1).values()) == {ended}
     assert ng.point_reasons("rounds", NG, state, "voltage_feeder", 1) == {"load_c1": ended}

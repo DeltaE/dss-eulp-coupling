@@ -351,9 +351,15 @@ network_growth:
   # DISCO documentation, Upgrade Cost Analysis (above); 75 percent of the thermal rating as
   # the planning rating of conductors, Riverside DDM-1, section 1.2 J (above).
   sizing_percent: 75
-  # Rounds of as-needed steps after round 0, a whole number, 0 or above. 5: the upgrade
-  # iteration threshold of NREL DISCO, Upgrade Cost Analysis (above).
-  max_rounds: 5
+  # Rounds of as-needed steps after round 0, a whole number, 0 or above. The rounds end
+  # when no step applies; max_rounds is a backstop. The idea of a bound on upgrade
+  # iterations: NREL DISCO, Upgrade Cost Analysis (above). Its threshold of 5 can end the
+  # repair of a feeder far outside its limits early, since one regulator or one new feeder
+  # is built per round.
+  # ASSUMPTION: 50 rounds is a backstop against a run that does not settle. A lower value
+  # can end a repair before every step has been taken; a caller can set one to shorten a
+  # test run.
+  max_rounds: 50
   # The largest count of circuits a reconductor item, or of units a service_transformer
   # item, may ask for: a whole number above 0, or null for no bound. An item above it
   # ends the deploy with [FAIL] and exit 1. The message names the element, the count,
@@ -412,7 +418,13 @@ baseline_review:
   # is the wider of the two ANSI C84.1 service voltage bands, so the review builds only what
   # the wider band calls for. range_a builds more regulators.
   voltage_band: range_b
-  # Rounds of as-needed steps after the first solve, a whole number, 0 or above. 5: the
-  # upgrade iteration threshold of NREL DISCO, Upgrade Cost Analysis,
+  # Rounds of as-needed steps after the first solve, a whole number, 0 or above. The rounds
+  # end when no step applies; max_rounds is a backstop. The idea of a bound on upgrade
+  # iterations: NREL DISCO, Upgrade Cost Analysis,
   # https://natlabrockies.github.io/disco/analysis-workflows/upgrade-cost-analysis.html
-  max_rounds: 5
+  # Its threshold of 5 can end the repair of a feeder far outside its limits early, since
+  # one regulator or one new feeder is built per round.
+  # ASSUMPTION: 50 rounds is a backstop against a run that does not settle. A lower value
+  # can end a repair before every step has been taken; a caller can set one to shorten a
+  # test run.
+  max_rounds: 50

@@ -110,9 +110,9 @@ def workspace(tmp_path, mixes=("base", "mixed"), **kw):
 def test_tracked_block_is_off():
     with open(os.path.join(REPO_ROOT, "configs", "growth.yaml"), encoding="utf-8") as f:
         block = yaml.safe_load(f)["baseline_review"]
-    assert block == {"mode": "off", "voltage_band": "range_b", "max_rounds": 5}
+    assert block == {"mode": "off", "voltage_band": "range_b", "max_rounds": 50}
     g = growth()
-    assert br.settings(g) == {"mode": "off", "voltage_band": "range_b", "max_rounds": 5, "band": [0.9167, 1.0583]}
+    assert br.settings(g) == {"mode": "off", "voltage_band": "range_b", "max_rounds": 50, "band": [0.9167, 1.0583]}
     assert br.review_on(g) is False
     on = growth("baseline_review: {mode: as_needed, voltage_band: range_a, max_rounds: 3.0}")
     assert br.settings(on) == {"mode": "as_needed", "voltage_band": "range_a", "max_rounds": 3, "band": [0.95, 1.05]}
@@ -311,7 +311,7 @@ def stub_deploy(scenario):
     def run(folder, log):
         with open(os.path.join(folder, "scenario_assignments.json"), encoding="utf-8") as f:
             assign = json.load(f)
-        assert assign["baseline_review"] == {"band": [0.9167, 1.0583], "max_rounds": 5}
+        assert assign["baseline_review"] == {"band": [0.9167, 1.0583], "max_rounds": 50}
         assert assign["ev_loads"] == [] and "growth" not in assign and os.path.isfile(os.path.join(folder, br.RUNNER))
         assert os.path.isfile(os.path.join(folder, "..", "profiles_use_bench", FOLDER, "res_kw_1_pu.csv"))
         mcd = os.path.join(folder, "ModifiedCircuitData")
