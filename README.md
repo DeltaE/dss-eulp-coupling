@@ -123,6 +123,8 @@ Verified again on 2026-12-08: a fresh clone at `6283a60`, with the substation ch
 
 Verified again on 2026-12-10: a fresh clone at `202878a`, with the steps of network growth called by voltage and the regulator units added, and load growth and the baseline review off by default, reproduced the eight case-seasons against the tree of `6283a60` in the record above; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files, which record the commit and the start time, and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`. No file was in one tree only.
 
+Verified again on 2026-12-13: a fresh clone at `0fb99db`, with `max_rounds` of network growth and of the baseline review a backstop of 50 rounds, and load growth and the baseline review off by default, reproduced the eight case-seasons against the tree of `202878a` in the record above; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files, which record the commit and the start time, and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`. No file was in one tree only.
+
 ## Run Sequence
 
 `run_case.py` runs every phase with the `PIPELINE_*` variables set. To run one phase by hand, run it through `run_case.py` from the repository root. `--phase <id>` runs that phase in the existing workspace:
