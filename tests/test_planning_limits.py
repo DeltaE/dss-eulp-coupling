@@ -248,3 +248,72 @@ def test_substation_rating_and_rows():
     empty = pl.substation_rows(power, None, 100)[0]
     assert empty["rating_kva"] is None and empty["percent"] is None and empty["over"] is None
     assert empty["peak_kva"] == 10000.0
+
+
+def test_tap_monitors_and_regulator_rows():
+    net = growth.read_feeder(REG_TEXTS)
+    service = next(tr["name"] for tr in net["transformers"] if not growth.is_regulator(tr))
+    regcontrols = [{"name": "rc_head", "transformer": "REG_HEAD", "text": ""},
+                   {"name": "rc_second", "transformer": "reg_head", "text": ""},
+                   {"name": "rc_service", "transformer": service, "text": ""},
+                   {"name": "rc_gone", "transformer": "no_such_transformer", "text": ""}]
+    # one Monitor per winding of a regulator a RegControl names; a service transformer gets none
+    text, monitors = pl.tap_monitor_lines(net, regcontrols)
+    assert text == ["New Monitor.mt_1 element=Transformer.reg_head terminal=1 mode=2\n",
+                    "New Monitor.mt_2 element=Transformer.reg_head terminal=2 mode=2\n"]
+    assert monitors == {"mt_1": "reg_head", "mt_2": "reg_head"}
+    assert pl.tap_monitor_lines(net, []) == ([], {})
+    circuit = _Circuit({"mt_1": {" Tap (pu)": [1.0, 1.0, 1.0, 1.0]}, "mt_2": {" Tap (pu)": [1.0, 1.05, 1.1, 1.1]}})
+    taps = pl.read_taps(circuit, monitors)
+    assert taps == {"reg_head": (1.0, 1, 1.1, 3, [3, 4], [1, 2, 3, 4])}
+    (row,) = pl.regulator_rows(net, regcontrols, taps, DATES)
+    assert row == {"regulator": "reg_head", "regcontrol": "rc_head", "built": 0, "tap_low": 0.9, "tap_high": 1.1,
+                   "tap_min": 1.0, "tap_max": 1.1, "steps_at_high": 2, "steps_at_low": 0, "first_step_at_high": 3,
+                   "first_date_at_high": DATES[0], "at_limit": 1}
+    assert (pl.TAP_MIN_DEFAULT, pl.TAP_MAX_DEFAULT) == (0.9, 1.1)
+    # a tap range written in the statement, and a regulator that never reaches a limit
+    assert pl.tap_range({"text": "New Transformer.x phases=1 maxtap=1.05 mintap=0.95"}) == (0.95, 1.05)
+    assert pl.tap_range({"text": "New Transformer.x phases=1"}) == (0.9, 1.1)
+    inside = pl.read_taps(_Circuit({"mt_1": {" Tap (pu)": [1.0, 1.0]}, "mt_2": {" Tap (pu)": [1.0, 1.09375]}}), monitors)
+    (row,) = pl.regulator_rows(net, regcontrols, inside, DATES)
+    assert (row["tap_max"], row["steps_at_high"], row["first_step_at_high"], row["first_date_at_high"],
+            row["at_limit"]) == (1.09375, 0, None, "", 0)
+    # a line regulator of network growth at its lowest tap
+    built = {"transformers": [{"name": "ngreg2_1", "text": "New Transformer.ngreg2_1", "windings": []}]}
+    (row,) = pl.regulator_rows(built, [{"name": "ngreg2_1", "transformer": "ngreg2_1", "text": ""}],
+                               {"ngreg2_1": (0.9, 2, 1.0, 1, [1], [2])}, DATES)
+    assert (row["built"], row["steps_at_high"], row["steps_at_low"], row["at_limit"]) == (1, 0, 1, 1)
+    # a regulator without a tap Monitor is left out
+    assert pl.regulator_rows(net, regcontrols, {}, DATES) == []
+    # the row of planning_limits.csv: the regulators with a control, those at a tap limit, the worst
+    first = pl.regulator_rows(net, regcontrols, taps, DATES)
+    rows = {r["limit"]: r for r in pl.limit_rows([], [], [], LIMITS, DATES, first + [row])}
+    assert rows["regulator_tap"] == {"limit": "regulator_tap", "setting": "a step at a tap limit",
+                                     "elements_checked": 2, "elements_over": 2, "worst_element": "reg_head",
+                                     "worst_value": 2, "worst_step": 3, "worst_date": DATES[0]}
+    assert pl.limit_rows([], [], [], LIMITS, DATES, [])[-1]["elements_checked"] == 0
+    assert [r["limit"] for r in pl.limit_rows([], [], [], LIMITS, DATES)] == ["line", "head", "head_phase",
+                                                                               "transformer"]
+
+
+def test_lowest_and_highest_voltage_of_a_line():
+    net = growth.read_feeder(TEXTS)
+    mv = next(ln for ln in net["lines"] if ln["b1"] in net["mv"] and ln["b2"] in net["mv"] and ln["phases"] == 3)
+    lv = next(ln for ln in net["lines"] if ln["b1"] not in net["mv"])
+    data = {" V1": [7200.0, 7000.0, 7100.0], " VAngle1": [0.0, 0.0, 0.0], " V2": [7300.0, 7250.0, 6900.0],
+            " VAngle2": [-120.0, -120.0, -120.0], " V3": [7250.0, 7260.0, 7270.0], " VAngle3": [120.0, 120.0, 120.0],
+            " V4": [10.0, 10.0, 10.0], " VAngle4": [0.0, 0.0, 0.0], " I1": [5.0, 6.0, 7.0], " IAngle1": [0.0, 0.0, 0.0]}
+    circuit = _Circuit({"ml_1": data, "ml_2": data, "ml_3": {" I1": [1.0], " IAngle1": [0.0]}})
+    monitors = {"ml_1": mv["name"], "ml_2": lv["name"], "ml_3": "no_voltage"}
+    volts = pl.read_line_voltages(circuit, monitors, {mv["name"]: 3, lv["name"]: 1})
+    # the phases of the line only: the fourth conductor of the first line is left out, and a line of one
+    # phase reads its first channel
+    assert volts == {mv["name"]: (6900.0, 3, 7300.0, 1), lv["name"]: (7000.0, 2, 7200.0, 1)}
+    rows = {r["line"]: r for r in pl.line_rows(net, {}, DATES, (), volts)}
+    base = net["base_kv"] * 1000.0 / math.sqrt(3.0)
+    row = rows[mv["name"]]
+    assert math.isclose(row["v_min_pu"], 6900.0 / base) and math.isclose(row["v_max_pu"], 7300.0 / base)
+    assert (row["v_min_step"], row["v_max_step"]) == (3, 1)
+    # a low-voltage line has no per-unit voltage here, and without voltages the rows keep their columns
+    assert rows[lv["name"]]["v_min_pu"] is None and rows[lv["name"]]["v_max_step"] is None
+    assert "v_min_pu" not in pl.line_rows(net, {}, DATES)[0]

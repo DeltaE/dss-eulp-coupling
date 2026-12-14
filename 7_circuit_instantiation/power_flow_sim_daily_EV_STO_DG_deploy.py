@@ -233,14 +233,19 @@ Load growth (growth_years above 0 in growth.yaml)
   by its factor too. The roof is unchanged. Under peak_ratio the day X peak takes the
   same factor as the annual use.
 - Planning limits (planning_limits.py): one Monitor
-  per enabled Line (mode 0) and per Transformer (mode 1) in Monitors_Loading.dss,
+  per enabled Line (mode 0) and per Transformer (mode 1), and one per winding of every
+  regulator with a RegControl (mode 2, its tap), in Monitors_Loading.dss,
   redirected before the first Solve of the final solve only. After the solve:
   ModifiedCircuitData/loading_lines.csv (every Line: peak current over all steps
-  against the normamps of its LineCode; a Line of 1 m or less is flagged short and left
+  against the normamps of its LineCode, and for a medium-voltage Line the lowest and
+  highest voltage of its terminal 1; a Line of 1 m or less is flagged short and left
   out of the limit), loading_transformers.csv (every Transformer: peak kVA against its
-  kVA), planning_limits.csv (one row per limit: voltage_band, voltage_low, voltage_high
-  with the band of planning_limits.voltage_band over customer loads, line, head and
-  transformer with their percent limits) and growth_blocks.csv (the feeder's rows of
+  kVA), loading_regulators.csv (every regulator with a RegControl: the range its tap
+  moved in and the steps it spent at a tap limit), planning_limits.csv (one row per
+  limit: voltage_band, voltage_low, voltage_high with the band of
+  planning_limits.voltage_band over customer loads, line, head and transformer with
+  their percent limits, and regulator_tap, the regulators that spent a step at a tap
+  limit) and growth_blocks.csv (the feeder's rows of
   the block table of phase growth with the lowest voltage at each block's customers and
   the highest loading on the lines from the source bus to its attach bus). The existing
   voltage summaries keep voltage_band of pipeline_config.yaml. heads.csv has one row per
@@ -254,6 +259,8 @@ Load growth (growth_years above 0 in growth.yaml)
   Then the items of carry_forward and planned for this feeder and mix are all applied
   and the circuit is solved again (the planned round), and under as_needed, up to
   max_rounds times: the limits are tested on the last solve, the first step that applies
+  (the steps of capacity first, then those called by voltage: a line regulator, lines
+  rebuilt for voltage, a new feeder for voltage, secondaries rebuilt for voltage)
   writes its statements into the .dss files of ModifiedCircuitData/, Monitors_Loading.dss
   is written again, and Master.dss is compiled again in a new engine; every table above
   is written again from that solve, so the files of ModifiedCircuitData/ describe the
@@ -267,8 +274,12 @@ Load growth (growth_years above 0 in growth.yaml)
   items, in the format carry_forward reads), loading_phase_currents.csv (the phase
   currents of every line at the step of each head's largest phase current), and the
   column built in loading_lines.csv and loading_transformers.csv (the step that built
-  or changed the element). Every limit still over after the last round is one [WARN]
-  line; the exit code stays 0.
+  or changed the element). The note of a round holds the reason of every step that was
+  tested before the round's step and built nothing. When no step applies, the note of
+  the last round ends with "no step applies" and those reasons; when max_rounds rounds
+  are used, the steps are tested once more and the note says which step still applies.
+  Every limit still over after the last round is one [WARN] line with its reason
+  (network_growth.limit_reasons); the exit code stays 0.
 
 Baseline review (baseline_review in growth.yaml, baseline_review.py)
 - The key baseline_review of scenario_assignments.json ({band: [low, high], max_rounds})
@@ -279,7 +290,9 @@ Baseline review (baseline_review in growth.yaml, baseline_review.py)
   network growth with the steps and values of network_growth, that band and max_rounds,
   and no planned round. It also writes baseline_review_express.json, the express value
   of the rounds (the LineCode and rating of a new feeder), which baseline_review.py reads
-  to build the same items on the circuit folders. Without that key nothing of this runs.
+  to build the same items on the circuit folders, and baseline_review_why.json: how the
+  rounds ended, the reason of every limit and the reason of every customer outside the
+  band, for the tables of the review. Without that key nothing of this runs.
 
 Outputs
 - ModifiedCircuitData/: copied and edited .dss files, LoadShapes_EV.dss, Storage.dss,
@@ -1801,14 +1814,23 @@ for ln in read_lines(loads_ev_path):
         LV_LOADS.append(m_ld.group(1))
 write_lines(os.path.join(OUT_DIR, LV_MONITORS_FILE), monitor_lines(LV_LOADS))
 
-# Load growth: one loading Monitor per enabled Line and per Transformer (planning_limits.py)
+# Load growth: one loading Monitor per enabled Line and per Transformer, and one tap Monitor
+# per winding of every regulator with a RegControl (planning_limits.py)
 LOADING_MONITORS_FILE = "Monitors_Loading.dss"
+
+def set_loading_monitors():
+    """Read the network of the copied .dss files (every New Line, New Transformer and New
+    RegControl statement, whatever file holds it) and write its loading and tap Monitors."""
+    global LOADING_NET, LINE_MONITORS, TR_MONITORS, REGCONTROLS, TAP_MONITORS
+    text = "\n".join(read_text(os.path.join(OUT_DIR, fn)) for fn in sorted(dss_files))
+    LOADING_NET = network_growth.read_network(text)
+    monitor_text, LINE_MONITORS, TR_MONITORS = planning_limits.loading_monitor_lines(LOADING_NET)
+    REGCONTROLS = growth_rules.read_regcontrols({"all": text})
+    tap_text, TAP_MONITORS = planning_limits.tap_monitor_lines(LOADING_NET, REGCONTROLS)
+    write_lines(os.path.join(OUT_DIR, LOADING_MONITORS_FILE), monitor_text + tap_text)
+
 if GROWTH is not None or REVIEW is not None:
-    # every New Line and New Transformer statement of the copied .dss files, whatever file holds it
-    LOADING_NET = network_growth.read_network(
-        "\n".join(read_text(os.path.join(OUT_DIR, fn)) for fn in sorted(dss_files)))
-    _loading_lines, LINE_MONITORS, TR_MONITORS = planning_limits.loading_monitor_lines(LOADING_NET)
-    write_lines(os.path.join(OUT_DIR, LOADING_MONITORS_FILE), _loading_lines)
+    set_loading_monitors()
 
 # ---------------- EV control (ev_control in pipeline_config.yaml) ----------------
 EVC_DIR = os.path.join(CURRENT_DIR, "EVControl")
@@ -2518,6 +2540,8 @@ HEAD_COLUMNS = ["head", "line", "linecode", "normamps", "rating_kva", "peak_kva"
                 "amps_3"]
 TRANSFORMER_COLUMNS = ["transformer", "phases", "bus", "kva", "new", "peak_kva", "peak_step", "peak_date",
                        "loading_percent"]
+REGULATOR_COLUMNS = ["regulator", "regcontrol", "built", "tap_low", "tap_high", "tap_min", "tap_max", "steps_at_high",
+                     "steps_at_low", "first_step_at_high", "first_date_at_high", "at_limit"]
 
 def write_load_voltages(circuit):
     """Voltage at every load of a solved circuit, read from the monitors through the
@@ -2548,12 +2572,13 @@ def head_monitor_names(heads):
 
 def write_planning_tables(circuit, lv_frame):
     """Load growth: the loading tables and the planning limits of a solved circuit
-    (loading_lines.csv, loading_transformers.csv, heads.csv, planning_limits.csv,
-    growth_blocks.csv; with network growth on also loading_phase_currents.csv). Returns
-    the tables network growth reads: lines, transformers, heads, rows (the rows of
-    planning_limits.csv) and, with network growth on, phase_amps ({head: {line: {phase
-    node: amps}}} at the step of each head's largest phase current) and load_min ({load:
-    lowest voltage}, EV legs left out)."""
+    (loading_lines.csv, loading_transformers.csv, loading_regulators.csv, heads.csv,
+    planning_limits.csv, growth_blocks.csv; with network growth on also
+    loading_phase_currents.csv). Returns the tables network growth reads: lines,
+    transformers, regulators, heads, rows (the rows of planning_limits.csv), band (the
+    low and high value of the band) and, with network growth on, phase_amps ({head:
+    {line: {phase node: amps}}} at the step of each head's largest phase current),
+    load_min and load_max ({load: lowest and highest voltage}, EV legs left out)."""
     pl_start = time.time()
     for kind, names, engine_set in (
             ("Line", [ln["name"] for ln in LOADING_NET["lines"]], getattr(circuit, "Lines", None)),
@@ -2576,11 +2601,18 @@ def write_planning_tables(circuit, lv_frame):
     pl_new = {kind: [re.match(r"(?i)^\s*new\s+\w+\.(\S+)", text).group(1)
                      for unit in pl_units for text in unit[kind]] for kind in ("lines", "transformers")}
     line_peaks, tr_peaks = planning_limits.read_loading(circuit, LINE_MONITORS, TR_MONITORS)
-    pl_lines = planning_limits.line_rows(LOADING_NET, line_peaks, pl_dates, pl_new["lines"])
+    line_volts = planning_limits.read_line_voltages(circuit, LINE_MONITORS,
+                                                    {ln["name"]: ln["phases"] for ln in LOADING_NET["lines"]})
+    pl_lines = planning_limits.line_rows(LOADING_NET, line_peaks, pl_dates, pl_new["lines"], line_volts)
     pl_trs = planning_limits.transformer_rows(LOADING_NET, tr_peaks, pl_dates, pl_new["transformers"])
     pd.DataFrame(pl_lines).to_csv(os.path.join(OUT_DIR, "loading_lines.csv"), index=False)
     pd.DataFrame(pl_trs, columns=TRANSFORMER_COLUMNS).to_csv(
         os.path.join(OUT_DIR, "loading_transformers.csv"), index=False)
+    # the regulators with a RegControl: the range their tap moved in, from the tap Monitors
+    pl_regs = planning_limits.regulator_rows(LOADING_NET, REGCONTROLS,
+                                             planning_limits.read_taps(circuit, TAP_MONITORS), pl_dates)
+    pd.DataFrame(pl_regs, columns=REGULATOR_COLUMNS).to_csv(
+        os.path.join(OUT_DIR, "loading_regulators.csv"), index=False)
     pl_limits = GROWTH_SETTINGS["planning_limits"]
     pl_low, pl_high = planning_band(GROWTH_SETTINGS, CFG) if REVIEW is None else \
         (float(REVIEW["band"][0]), float(REVIEW["band"][1]))
@@ -2591,7 +2623,7 @@ def write_planning_tables(circuit, lv_frame):
     pl_heads = planning_limits.head_rows(LOADING_NET, heads, exports, pl_dates)
     pd.DataFrame(pl_heads, columns=HEAD_COLUMNS).to_csv(os.path.join(OUT_DIR, "heads.csv"), index=False)
     pl_rows = planning_limits.voltage_rows(lv_frame, pl_low, pl_high, pl_dates) \
-        + planning_limits.limit_rows(pl_lines, pl_trs, pl_heads, pl_limits, pl_dates)
+        + planning_limits.limit_rows(pl_lines, pl_trs, pl_heads, pl_limits, pl_dates, pl_regs)
     pd.DataFrame(pl_rows).to_csv(os.path.join(OUT_DIR, "planning_limits.csv"), index=False)
     if GROWTH is not None:
         with open(os.path.join(CFG["work_root"], "growth", "growth_blocks.csv"), newline="", encoding="utf-8") as f:
@@ -2603,7 +2635,8 @@ def write_planning_tables(circuit, lv_frame):
                      columns=pl_block_columns + ["v_pu_min", "v_pu_min_load", "v_pu_max", "path_worst_percent",
                                                  "path_worst_line", "voltage_outside", "path_over"]).to_csv(
             os.path.join(OUT_DIR, "growth_blocks.csv"), index=False)
-    tables = {"lines": pl_lines, "transformers": pl_trs, "heads": pl_heads, "rows": pl_rows}
+    tables = {"lines": pl_lines, "transformers": pl_trs, "regulators": pl_regs, "heads": pl_heads, "rows": pl_rows,
+              "band": (pl_low, pl_high)}
     if NETWORK_GROWTH_ON:
         currents = planning_limits.read_phase_currents(circuit, LINE_MONITORS,
                                                        sorted({h["phase_step"] for h in pl_heads}))
@@ -2617,13 +2650,14 @@ def write_planning_tables(circuit, lv_frame):
                      columns=["head", "step", "line", "amps_1", "amps_2", "amps_3"]).to_csv(
             os.path.join(OUT_DIR, "loading_phase_currents.csv"), index=False)
         tables["load_min"] = lv_frame[~lv_frame["ev_leg"].astype(bool)].groupby("load")["v_pu"].min().to_dict()
+        tables["load_max"] = lv_frame[~lv_frame["ev_leg"].astype(bool)].groupby("load")["v_pu"].max().to_dict()
     print(f"Planning limits -> band {pl_low} to {pl_high} pu; {len(LINE_MONITORS)} line and "
           f"{len(TR_MONITORS)} transformer monitors; "
           + "; ".join(f"{r['limit']} over {r['elements_over']} of {r['elements_checked']}" for r in pl_rows)
           + f"; {time.time() - pl_start:.2f} s")
     return tables
 
-ROUND_LIMITS = ("voltage_low", "voltage_high", "line", "head", "head_phase", "transformer")
+ROUND_LIMITS = ("voltage_low", "voltage_high", "line", "head", "head_phase", "transformer", "regulator_tap")
 ROUND_COLUMNS = ["round", "step", "items", "converged"] + [f"{limit}_{part}" for limit in ROUND_LIMITS
                                                            for part in ("over", "worst")] \
     + ["heads", "head_measures", "note"]
@@ -2691,11 +2725,7 @@ def network_growth_rounds(tables):
         return row
 
     def reload_net():
-        global LOADING_NET, LINE_MONITORS, TR_MONITORS
-        LOADING_NET = network_growth.read_network(
-            "\n".join(read_text(os.path.join(OUT_DIR, fn)) for fn in sorted(dss_files)))
-        monitor_text, LINE_MONITORS, TR_MONITORS = planning_limits.loading_monitor_lines(LOADING_NET)
-        write_lines(os.path.join(OUT_DIR, LOADING_MONITORS_FILE), monitor_text)
+        set_loading_monitors()
 
     def solve():
         solved_circuit, solved = solve_circuit(master_dss_path, "the solve of a network growth round", fatal=False)
@@ -2714,7 +2744,8 @@ def network_growth_rounds(tables):
         for fn in top_files():
             shutil.copy2(os.path.join(OUT_DIR, fn), os.path.join(last_dir, fn))
         round_dir = os.path.join(OUT_DIR, f"round_{labels[-1]}")
-        keep = ["loading_lines.csv", "loading_transformers.csv", "planning_limits.csv", "heads.csv",
+        keep = ["loading_lines.csv", "loading_transformers.csv", "loading_regulators.csv", "planning_limits.csv",
+                "heads.csv",
                 "growth_blocks.csv", "load_voltage_loads.csv", "loading_phase_currents.csv",
                 solve_steps.STEP_TABLE] \
             + [f"{circuit_name}_Mon_{name}_1.csv" for name in head_monitor_names(
@@ -2730,7 +2761,7 @@ def network_growth_rounds(tables):
                 with open(os.path.join(OUT_DIR, fn), encoding="utf-8", newline="") as f:
                     texts[fn] = f.read()
         try:
-            changed, rows = network_growth.apply_items(texts, items, catalog, substation, express)
+            changed, rows = network_growth.apply_items(texts, items, catalog, substation, express, ng)
         except network_growth.NetworkGrowthError as e:
             print(f"[FAIL] network growth: {e}.")
             sys.exit(1)
@@ -2783,23 +2814,49 @@ def network_growth_rounds(tables):
         sys.exit(1)
     if planned:
         going = attempt("planned", "planned", planned, [])
-    used = 0
-    while going and ng["mode"] == "as_needed" and used < ng["max_rounds"]:
+    def find_step(fatal=True):
+        """network_growth.next_step on the tables of the last solve. An item that cannot
+        be asked for ends the deploy; with fatal false it is given back as the step
+        "<the error>", with no item."""
         try:
-            step, items, notes = network_growth.next_step(
+            return network_growth.next_step(
                 LOADING_NET, tables["heads"], tables["lines"], tables["transformers"], tables["phase_amps"],
-                tables["load_min"], catalog, substation, ng, limits, low, express, state, watched)
+                tables["load_min"], catalog, substation, ng, limits, low, express, state, watched,
+                tables["regulators"], tables["load_max"], tables["band"][1])
         except network_growth.NetworkGrowthError as e:
+            if not fatal:
+                return f"that cannot be built ({e})", [], []
             print(f"[FAIL] network growth: {e}.")
             sys.exit(1)
+
+    # how the rounds end: none (no step applies), rounds (max_rounds used) or solve (a solve
+    # failed its check and its step was undone), with the step in question and its items
+    used, end = 0, None
+    while going and ng["mode"] == "as_needed" and used < ng["max_rounds"]:
+        step, items, notes = find_step()
         for note in notes:
             print(f"[WARN] network growth: {note}.")
         if step is None:
-            if notes:
-                ROUNDS[-1]["note"] = "; ".join([n for n in [ROUNDS[-1]["note"]] if n] + notes)
+            end = ("none", None, 0)
+            ROUNDS[-1]["note"] = "; ".join([n for n in [ROUNDS[-1]["note"]] if n] + ["no step applies"] + notes)
             break
         used += 1
         going = attempt(str(used), step, items, notes)
+        if not going:
+            end = ("solve", step, len(items))
+    if end is None and going and ng["mode"] == "as_needed":
+        # max_rounds rounds are used: one more test tells whether a step still applies
+        step, items, notes = find_step(fatal=False)
+        end = ("rounds", step, len(items))
+        text = network_growth.end_reason("rounds", ng, step, len(items)) or \
+            "; ".join([f"rounds ended: max_rounds is {ng['max_rounds']}, and no step applies"] + notes)
+        ROUNDS[-1]["note"] = "; ".join([n for n in [ROUNDS[-1]["note"]] if n] + [text])
+        print(f"[WARN] network growth: {text}.")
+    why_limits = network_growth.limit_reasons(*end[:1], ng, state, *end[1:]) if end else {}
+    if REVIEW is not None:  # baseline_review.py writes the reasons into its tables
+        write_text(os.path.join(OUT_DIR, "baseline_review_why.json"), json.dumps(
+            {"end": end[0] if end else "", "step": end[1] if end else None, "limits": why_limits,
+             "points": network_growth.point_reasons(*end[:1], ng, state, *end[1:]) if end else {}}))
     shutil.rmtree(last_dir, ignore_errors=True)
 
     pd.DataFrame(ROUNDS, columns=ROUND_COLUMNS).to_csv(os.path.join(OUT_DIR, "network_growth_rounds.csv"), index=False)
@@ -2815,7 +2872,8 @@ def network_growth_rounds(tables):
         if r["limit"] != "voltage_band" and r["elements_over"] > 0:
             print(f"[WARN] network growth: limit {r['limit']} still over after the last round: "
                   f"{r['elements_over']} of {r['elements_checked']}, worst {r['worst_element']} "
-                  f"({format(r['worst_value'], '.6g')}).")
+                  f"({format(r['worst_value'], '.6g')})"
+                  + (f": {why_limits[r['limit']]}." if why_limits.get(r["limit"]) else "."))
     if len(tables["heads"]) > 1 and n_storage > 0 and STORAGE_RULE in ("simple", "tuned") and STORAGE_VIEW == "feeder":
         print(f"[WARN] network growth: the live storage controller (storage_rule {STORAGE_RULE}, storage_view "
               f"feeder) keeps watching the first head, {tables['heads'][0]['line']}, after a new head is built.")

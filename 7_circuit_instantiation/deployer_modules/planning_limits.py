@@ -20,6 +20,12 @@ the same tables to decide what to build.
   of a mode 1 Monitor as Phase 8 computes it, and one row per head with its loading by
   kVA and by largest phase current (heads.csv).
 - read_phase_currents: the phase currents of every monitored line at given steps.
+- read_line_voltages: the lowest and the highest voltage of terminal 1 of every monitored
+  line.
+- tap_monitor_lines, read_taps, regulator_rows: one Monitor per winding of every regulator
+  with a RegControl (mode 2, the tap of the winding), and one row per such regulator
+  with the range its tap moved in and the steps it spent at a tap limit
+  (loading_regulators.csv).
 - voltage_rows, limit_rows: the rows of planning_limits.csv.
 - block_rows: the block table with the lowest voltage at each block's customers and the
   highest loading on the lines from the source bus to its attach bus.
@@ -32,7 +38,7 @@ import re
 
 import numpy as np
 
-from growth import _base, path_lines, read_feeder
+from growth import _PROP_RE, _base, is_regulator, path_lines, read_feeder
 
 # ASSUMPTION: a Line of 1 m or less is a switch, a fuse or a recloser and is left out of
 # the line limit. SMART-DS writes those devices as lines of 1 m whose LineCode holds the
@@ -45,6 +51,16 @@ _P_RE = re.compile(r"^P(\d+) \(kW\)$", re.IGNORECASE)
 _Q_RE = re.compile(r"^Q(\d+) \(kvar\)$", re.IGNORECASE)
 _S_RE = re.compile(r"^S(\d+) \(kVA\)$", re.IGNORECASE)
 _ANG_RE = re.compile(r"^Ang(\d+)$", re.IGNORECASE)
+_V_RE = re.compile(r"^V(\d+)$")
+
+# The tap range of a transformer whose statement gives none: MaxTap 1.10 and MinTap 0.90
+# per unit, the defaults of the OpenDSS Transformer, https://opendss.epri.com/Properties16.html
+TAP_MAX_DEFAULT = 1.1
+TAP_MIN_DEFAULT = 0.9
+# ASSUMPTION: two tap values closer than 0.000001 per unit are the same tap. A 32-step
+# regulator moves 0.00625 per unit a step (the same page), so the margin only absorbs the
+# rounding of the Monitor; a margin near a step would merge two taps.
+TAP_MARGIN = 1e-6
 
 
 def loading_monitor_lines(net):
@@ -113,24 +129,137 @@ def read_phase_currents(circuit, line_monitors, steps):
     return out
 
 
+def read_line_voltages(circuit, line_monitors, phases):
+    """{line: (lowest volts, its step from 1, highest volts, its step)} of terminal 1 of
+    every monitored line, read from the mode 0 Monitors of a solved circuit: the lowest
+    and the highest, over all steps, of the voltage magnitude channels V1 to Vp of a line
+    of p phases. phases: {line: its phase count}. A line without a voltage channel is
+    left out."""
+    out = {}
+    mon = circuit.Monitors
+    for name, element in line_monitors.items():
+        mon.Name = name
+        cols = [i for i, h in enumerate((str(h).strip() for h in mon.Header), start=1) if _V_RE.match(h)]
+        cols = cols[:int(phases.get(element) or len(cols))]
+        if not cols:
+            continue
+        series = np.abs(np.array([np.asarray(mon.Channel(i), dtype=float) for i in cols]))
+        volts, top = np.min(series, axis=0), np.max(series, axis=0)
+        if volts.size:
+            out[element] = (float(volts.min()), int(volts.argmin()) + 1, float(top.max()), int(top.argmax()) + 1)
+    return out
+
+
+def tap_monitor_lines(net, regcontrols):
+    """(statements, monitors) for the regulators of net that a RegControl names
+    (regcontrols: growth.read_regcontrols): New Monitor.mt_<n> on every winding of such a
+    regulator, mode 2, the tap of the winding per step
+    (https://opendss.epri.com/Monitor.html); monitors maps the Monitor name to the
+    regulator's name. Every winding is watched, so the table needs no rule for the
+    winding a RegControl moves."""
+    named = {rc["transformer"].lower() for rc in regcontrols}
+    out, monitors, n = [], {}, 0
+    for tr in net["transformers"]:
+        if tr["name"].lower() in named and is_regulator(tr):
+            for k in range(1, len(tr["windings"]) + 1):
+                n += 1
+                monitors[f"mt_{n}"] = tr["name"]
+                out.append(f"New Monitor.mt_{n} element=Transformer.{tr['name']} terminal={k} mode=2\n")
+    return out, monitors
+
+
+def read_taps(circuit, tap_monitors):
+    """{regulator: (lowest tap, its step, highest tap, its step, [steps at the highest],
+    [steps at the lowest])} in per unit, over the windings of each regulator, read from
+    the mode 2 Monitors of a solved circuit (tap_monitor_lines). Steps count from 1."""
+    series = {}
+    mon = circuit.Monitors
+    for name, regulator in tap_monitors.items():
+        mon.Name = name
+        series.setdefault(regulator, []).append(np.asarray(mon.Channel(1), dtype=float))
+    out = {}
+    for regulator, taps in series.items():
+        low, high = np.min(np.array(taps), axis=0), np.max(np.array(taps), axis=0)
+        out[regulator] = (float(low.min()), int(low.argmin()) + 1, float(high.max()), int(high.argmax()) + 1,
+                          [int(i) + 1 for i in np.flatnonzero(high >= high.max() - TAP_MARGIN)],
+                          [int(i) + 1 for i in np.flatnonzero(low <= low.min() + TAP_MARGIN)])
+    return out
+
+
+def tap_range(tr):
+    """(mintap, maxtap) in per unit of a transformer of read_feeder: the last mintap= and
+    maxtap= of its statement, else TAP_MIN_DEFAULT and TAP_MAX_DEFAULT."""
+    d = {k.lower(): v for k, v in _PROP_RE.findall(tr.get("text", ""))}
+
+    def value(key, default):
+        try:
+            return float(d[key])
+        except (KeyError, ValueError):
+            return default
+    return value("mintap", TAP_MIN_DEFAULT), value("maxtap", TAP_MAX_DEFAULT)
+
+
+def regulator_rows(net, regcontrols, taps, dates):
+    """One row per regulator of net that a RegControl names, in file order, for
+    loading_regulators.csv: regulator, regcontrol (the first that names it), built (1
+    for a line regulator of network growth, named ngreg<k>_<phase>), tap_low and tap_high
+    (its tap range, tap_range), tap_min and tap_max (the range its tap moved in, per
+    unit), steps_at_high and steps_at_low (the count of steps at tap_high and at
+    tap_low), first_step_at_high, first_date_at_high, and at_limit (1 when it spent a
+    step at either limit). taps: read_taps; a regulator without a tap Monitor is left
+    out. A regulator at tap_high is at full boost: it holds no reserve."""
+    by = {}
+    for rc in regcontrols:
+        by.setdefault(rc["transformer"].lower(), rc["name"])
+    rows = []
+    for tr in net["transformers"]:
+        got = taps.get(tr["name"])
+        if got is None or tr["name"].lower() not in by:
+            continue
+        low, _, high, _, at_high, at_low = got
+        tap_low, tap_high = tap_range(tr)
+        top = at_high if high >= tap_high - TAP_MARGIN else []
+        bottom = at_low if low <= tap_low + TAP_MARGIN else []
+        rows.append({"regulator": tr["name"], "regcontrol": by[tr["name"].lower()],
+                     "built": int(bool(re.match(r"(?i)^ngreg\d+_\d+$", tr["name"]))),
+                     "tap_low": tap_low, "tap_high": tap_high, "tap_min": low, "tap_max": high,
+                     "steps_at_high": len(top), "steps_at_low": len(bottom),
+                     "first_step_at_high": top[0] if top else None,
+                     "first_date_at_high": step_date(top[0], dates) if top else "",
+                     "at_limit": int(bool(top or bottom))})
+    return rows
+
+
 def step_date(step, dates):
     """The date (text) of step (from 1) in a run of 96 steps per date of dates; empty
     without a step."""
     return "" if step is None or step == "" else dates[(int(step) - 1) // 96]
 
 
-def line_rows(net, peaks, dates, new_names=()):
+def line_rows(net, peaks, dates, new_names=(), volts=None):
     """One row per Line of net, in file order: line, bus1, bus2, phases, level (mv or
     lv), length_m, linecode, normamps, enabled, short (1 for a Line of SHORT_LINE_M or
     less: a switch, fuse or recloser, left out of the line limit), new (1 for an
     element added by load growth), peak_amps, peak_step, peak_date and loading_percent
-    (peak amps over normamps). A disabled Line has no peak."""
+    (peak amps over normamps). A disabled Line has no peak.
+    With volts (read_line_voltages) every row also has v_min_pu, v_min_step, v_max_pu
+    and v_max_step: the lowest and the highest voltage of terminal 1 (bus1) of a
+    medium-voltage line over all steps, per unit of the circuit's base kV / sqrt(3), each
+    with its step; empty for a low-voltage line, a disabled line and a circuit without a
+    base kV."""
     new_names = {n.lower() for n in new_names}
+    base = net["base_kv"] * 1000.0 / math.sqrt(3.0) if net.get("base_kv") else None
     rows = []
     for ln in net["lines"]:
         code = net["linecodes"].get(ln["linecode"]) or {}
         amps, step = peaks.get(ln["name"], (None, None))
         rating = code.get("normamps")
+        low = (volts or {}).get(ln["name"])
+        mv = ln["b1"] in net["mv"] and ln["b2"] in net["mv"]
+        known = bool(low and mv and base)
+        extra = {} if volts is None else {
+            "v_min_pu": low[0] / base if known else None, "v_min_step": low[1] if known else None,
+            "v_max_pu": low[2] / base if known else None, "v_max_step": low[3] if known else None}
         rows.append({
             "line": ln["name"], "bus1": ln["b1"], "bus2": ln["b2"], "phases": ln["phases"],
             "level": "mv" if ln["b1"] in net["mv"] and ln["b2"] in net["mv"] else "lv",
@@ -138,7 +267,7 @@ def line_rows(net, peaks, dates, new_names=()):
             "enabled": int(ln["enabled"]), "short": int(ln["length_m"] <= SHORT_LINE_M),
             "new": int(ln["name"].lower() in new_names), "peak_amps": amps, "peak_step": step,
             "peak_date": step_date(step, dates),
-            "loading_percent": 100.0 * amps / rating if amps is not None and rating else None})
+            "loading_percent": 100.0 * amps / rating if amps is not None and rating else None, **extra})
     return rows
 
 
@@ -306,8 +435,12 @@ def voltage_rows(frame, low, high, dates):
             row("voltage_high", f"{high} pu", above, hi)]
 
 
-def limit_rows(lines, transformers, heads, limits, dates):
-    """The line, head, head_phase and transformer rows of planning_limits.csv. lines and
+def limit_rows(lines, transformers, heads, limits, dates, regulators=None):
+    """The line, head, head_phase and transformer rows of planning_limits.csv, and with
+    regulators (regulator_rows) the row regulator_tap: the regulators with a RegControl,
+    those that spent a step at a tap limit, and as worst the one with the most such
+    steps (worst_value that count of steps, worst_step its first step at the high
+    limit). lines and
     transformers are the rows of line_rows and transformer_rows; a short or disabled
     Line and an element without a rating are not checked. heads are the rows of
     head_rows: the row head tests each head's peak kVA over its rating, the row
@@ -337,7 +470,7 @@ def limit_rows(lines, transformers, heads, limits, dates):
                         "worst_date": top[date]})
         return row
 
-    return [{"limit": "line", "setting": f"{limits['line_limit_percent']} percent of normamps",
+    rows = [{"limit": "line", "setting": f"{limits['line_limit_percent']} percent of normamps",
              **worst_of([r for r in lines if r["enabled"] and not r["short"]], "line", limits["line_limit_percent"])},
             head_row("head", f"{limits['head_limit_percent']} percent of feeder_head_kva", "kva_percent",
                      "kva_step", "kva_date"),
@@ -345,6 +478,16 @@ def limit_rows(lines, transformers, heads, limits, dates):
                      "phase_percent", "phase_step", "phase_date"),
             {"limit": "transformer", "setting": f"{limits['transformer_limit_percent']} percent of kVA",
              **worst_of(transformers, "transformer", limits["transformer_limit_percent"])}]
+    if regulators is not None:
+        top = max(regulators, key=lambda r: r["steps_at_high"] + r["steps_at_low"], default=None)
+        rows.append({"limit": "regulator_tap", "setting": "a step at a tap limit",
+                     "elements_checked": len(regulators),
+                     "elements_over": sum(1 for r in regulators if r["at_limit"]),
+                     "worst_element": top["regulator"] if top else "",
+                     "worst_value": top["steps_at_high"] + top["steps_at_low"] if top else None,
+                     "worst_step": top["first_step_at_high"] if top else None,
+                     "worst_date": top["first_date_at_high"] if top else ""})
+    return rows
 
 
 def block_rows(blocks, units, net, frame, line_table, low, high, line_limit):

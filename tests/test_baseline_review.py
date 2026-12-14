@@ -110,9 +110,9 @@ def workspace(tmp_path, mixes=("base", "mixed"), **kw):
 def test_tracked_block_is_off():
     with open(os.path.join(REPO_ROOT, "configs", "growth.yaml"), encoding="utf-8") as f:
         block = yaml.safe_load(f)["baseline_review"]
-    assert block == {"mode": "off", "voltage_band": "range_b", "max_rounds": 5}
+    assert block == {"mode": "off", "voltage_band": "range_b", "max_rounds": 50}
     g = growth()
-    assert br.settings(g) == {"mode": "off", "voltage_band": "range_b", "max_rounds": 5, "band": [0.9167, 1.0583]}
+    assert br.settings(g) == {"mode": "off", "voltage_band": "range_b", "max_rounds": 50, "band": [0.9167, 1.0583]}
     assert br.review_on(g) is False
     on = growth("baseline_review: {mode: as_needed, voltage_band: range_a, max_rounds: 3.0}")
     assert br.settings(on) == {"mode": "as_needed", "voltage_band": "range_a", "max_rounds": 3, "band": [0.95, 1.05]}
@@ -299,8 +299,8 @@ def test_limits_table_on_made_up_values():
 def test_customers_still_below_the_band():
     net = ng.read_network("\n".join([MASTER, LINECODES, LINES, TRANSFORMERS, LOADS]))
     rows = br.unmet_rows(net, {"load_a_1": 0.88, "load_a_2": 0.9}, 0.9167, "no step applied")
-    assert rows == [{"customer": "load_a", "lowest_voltage_pu": 0.88, "service_transformer": "t1x",
-                     "nearest_line": "s1x", "reason": "no step applied"}]
+    assert rows == [{"customer": "load_a", "lowest_voltage_pu": 0.88, "highest_voltage_pu": "",
+                     "service_transformer": "t1x", "nearest_line": "s1x", "reason": "no step applied"}]
     assert br.unmet_rows(net, {"load_a_1": 0.93}, 0.9167, "x") == []
 
 
@@ -311,7 +311,7 @@ def stub_deploy(scenario):
     def run(folder, log):
         with open(os.path.join(folder, "scenario_assignments.json"), encoding="utf-8") as f:
             assign = json.load(f)
-        assert assign["baseline_review"] == {"band": [0.9167, 1.0583], "max_rounds": 5}
+        assert assign["baseline_review"] == {"band": [0.9167, 1.0583], "max_rounds": 50}
         assert assign["ev_loads"] == [] and "growth" not in assign and os.path.isfile(os.path.join(folder, br.RUNNER))
         assert os.path.isfile(os.path.join(folder, "..", "profiles_use_bench", FOLDER, "res_kw_1_pu.csv"))
         mcd = os.path.join(folder, "ModifiedCircuitData")
@@ -337,8 +337,8 @@ def stub_deploy(scenario):
                 w = csv.DictWriter(f, fieldnames=LIMIT_HEAD, extrasaction="ignore")
                 w.writeheader()
                 w.writerows(dict(r, limit=k) for k, r in rows.items())
-            write(where, {"load_voltage_loads.csv": f"load,bus,v_pu_min,ev_leg\nload_a_1,c1,{low},False\n"
-                                                    f"load_a_2,c1,0.97,False\n"})
+            write(where, {"load_voltage_loads.csv": f"load,bus,v_pu_min,v_pu_max,ev_leg\n"
+                                                    f"load_a_1,c1,{low},1.02,False\nload_a_2,c1,0.97,1.03,False\n"})
         with open(os.path.join(mcd, "network_growth_rounds.csv"), "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=ROUND_HEAD)
             w.writeheader()
@@ -399,8 +399,8 @@ def test_review_where_no_step_applies_goes_on_with_a_warning(tmp_path, monkeypat
     why = "no step applied: no regulator: the substation folder holds no RegControl"
     assert (out / br.BUILT_FILE).read_text(encoding="utf-8") == "[]\n"
     unmet = list(csv.DictReader(open(out / br.UNMET_FILE, encoding="utf-8")))
-    assert unmet == [{"customer": "load_a", "lowest_voltage_pu": "0.9", "service_transformer": "t1x",
-                      "nearest_line": "s1x", "reason": why}]
+    assert unmet == [{"customer": "load_a", "lowest_voltage_pu": "0.9", "highest_voltage_pu": "1.03",
+                      "service_transformer": "t1x", "nearest_line": "s1x", "reason": why}]
     limits = {r["limit"]: r for r in csv.DictReader(open(out / br.LIMITS_FILE, encoding="utf-8"))}
     assert (limits["customers_below_band"]["after"], limits["customers_below_band"]["reason"]) == ("1", why)
     assert limits["line"]["reason"] == why
@@ -446,3 +446,108 @@ def test_the_review_rounds_of_the_deploy():
     assert "if GROWTH is not None or REVIEW is not None:\n            # Load growth: the loading tables" in deploy
     assert ng.customers_under({"load_a_1": 0.93, "load_a_2": 0.97}, 0.9167) == {}
     assert ng.customers_under({"load_a_1": 0.93, "load_a_2": 0.97}, 0.95) == {"load_a": 0.93}
+
+
+# ---------------------------------------------------------------- a reason per limit and per customer
+def test_reasons_per_limit_and_per_customer():
+    rounds = [{"round": "0", "step": "", "converged": "1", "note": "no regulator: n"}]
+    # without the file of the deploy every row takes the reason of the rounds table
+    limits, customers = br.reasons(None, rounds, 5)
+    assert set(limits) == set(br.LIMIT_KEYS) and set(limits.values()) == {"no step applied: no regulator: n"}
+    assert customers == {}
+    why = {"end": "none", "step": None,
+           "limits": {"voltage_low": "no step applies: a", "voltage_high": "no step applies: b", "line": ""},
+           "points": {"load_a": "no step applies: c", "reg_x": "no step applies: d"}}
+    limits, customers = br.reasons(why, rounds, 5)
+    assert limits["customers_below_band"] == "no step applies: a" and limits["customers_above_band"] == "no step applies: b"
+    assert limits["line"] == "no step applied: no regulator: n" == limits["regulator_tap"]   # empty or absent
+    assert customers == {"load_a": "no step applies: c", "reg_x": "no step applies: d"}
+
+    net = ng.read_network("\n".join([MASTER, LINECODES, LINES, TRANSFORMERS, LOADS]))
+    low = {"load_a_1": 0.88, "load_a_2": 0.9}
+    high = {"load_a_1": 1.0, "load_a_2": 1.07}
+    # a customer below the band and above it at other steps is one row; its reason is its own
+    rows = br.unmet_rows(net, low, 0.9167, customers, high, 1.0583, limits)
+    assert rows == [{"customer": "load_a", "lowest_voltage_pu": 0.88, "highest_voltage_pu": 1.07,
+                     "service_transformer": "t1x", "nearest_line": "s1x", "reason": "no step applies: c"}]
+    # a customer that is only above the band comes after, and one the file does not hold takes the reason of
+    # its row of the limits table
+    rows = br.unmet_rows(net, {"load_a_1": 0.93, "load_a_2": 0.95}, 0.9167, {}, high, 1.0583, limits)
+    assert rows == [{"customer": "load_a", "lowest_voltage_pu": 0.93, "highest_voltage_pu": 1.07,
+                     "service_transformer": "t1x", "nearest_line": "s1x", "reason": "no step applies: b"}]
+    assert br.unmet_rows(net, low, 0.9167, {}, high, 1.0583, limits)[0]["reason"] == "no step applies: a"
+    assert br.unmet_rows(net, {"load_a_1": 0.93}, 0.9167, {}, {"load_a_1": 1.04}, 1.0583, limits) == []
+
+
+def test_limits_table_with_the_high_side_and_the_taps():
+    before, after = limit_rows(7, 0.81, 3, 2), limit_rows(2, 0.9, 0, 0)
+    for rows, over, tap in ((before, "0", "1"), (after, "3", "2")):
+        rows["voltage_high"] = {"setting": "1.0583 pu", "elements_checked": "40", "elements_over": over,
+                                "worst_element": "load_h_1", "worst_value": "1.07"}
+        rows["regulator_tap"] = {"setting": "a step at a tap limit", "elements_checked": "4", "elements_over": tap,
+                                 "worst_element": "reg_x", "worst_value": "5"}
+    why = {row: f"why {row}" for row in br.LIMIT_KEYS}
+    rows = br.limits_table(before, after, 0.9167, 0.95, {"c1": 0.9}, {"c1": 0.9, "c3": 0.93}, why, 1.0583)
+    assert [r["limit"] for r in rows] == ["customers_below_band", "customers_below_range_a", "customers_above_band",
+                                          "line", "head", "head_phase", "transformer", "regulator_tap"]
+    by = {r["limit"]: r for r in rows}
+    assert by["customers_below_band"]["reason"] == "why customers_below_band"
+    assert by["customers_below_range_a"]["reason"] == ("1 within the review's band: counted, not repaired; 1 below "
+                                                       "it: why customers_below_band")
+    assert (by["customers_above_band"]["setting"], by["customers_above_band"]["before"],
+            by["customers_above_band"]["after"], by["customers_above_band"]["reason"]) == \
+        ("1.0583 pu", 0, 3, "why customers_above_band")
+    assert (by["regulator_tap"]["before"], by["regulator_tap"]["after"], by["regulator_tap"]["worst_element"],
+            by["regulator_tap"]["reason"]) == (1, 2, "reg_x", "why regulator_tap")
+    assert by["line"]["reason"] == "" and by["transformer"]["reason"] == ""
+    # a first solve of an earlier version holds no row of the taps: the count before stays empty
+    del before["regulator_tap"]
+    by = {r["limit"]: r for r in br.limits_table(before, after, 0.9167, 0.95, {}, {}, why, 1.0583)}
+    assert by["regulator_tap"]["before"] == "" and by["regulator_tap"]["after"] == 2
+
+
+def test_review_takes_its_reasons_from_the_deploy(tmp_path, monkeypatch):
+    stub = stub_deploy("none")
+
+    def run(folder, log):
+        code = stub(folder, log)
+        mcd = os.path.join(folder, "ModifiedCircuitData")
+        write(mcd, {br.WHY_FILE: json.dumps({
+            "end": "none", "step": None,
+            "limits": {"voltage_low": "no step applies: the regulator step says x", "line": "no step applies: y"},
+            "points": {"load_a": "no step applies: its own reason"}})})
+        return code
+    ws, root = workspace(tmp_path)
+    monkeypatch.setenv("PIPELINE_WORK_ROOT", str(ws))
+    monkeypatch.setattr(br, "run_deploy", run)
+    g = growth("baseline_review: {mode: as_needed}")
+    os.makedirs(ws / br.FOLDER)
+    with open(ws / br.FOLDER / "run_log.txt", "w", encoding="utf-8") as log:
+        lines = br.review_feeder(FEEDER, str(tmp_path / "staged"), {"smartds_repairs": True}, g, br.settings(g),
+                                 "base", CATALOG, log)
+    out = ws / br.FOLDER / FOLDER
+    unmet = list(csv.DictReader(open(out / br.UNMET_FILE, encoding="utf-8")))
+    assert [(r["customer"], r["reason"]) for r in unmet] == [("load_a", "no step applies: its own reason")]
+    limits = {r["limit"]: r for r in csv.DictReader(open(out / br.LIMITS_FILE, encoding="utf-8"))}
+    assert limits["customers_below_band"]["reason"] == "no step applies: the regulator step says x"
+    assert limits["line"]["reason"] == "no step applies: y"
+    assert lines[1] == (f"[WARN] baseline review: {FEEDER}: 1 customers still below 0.9167 pu, lowest 0.9 pu at load_a "
+                        f"(no step applies: its own reason); they are listed in {br.UNMET_FILE} and the run goes on.")
+    assert lines[2].endswith("(no step applies: y).")
+
+
+def test_the_deploy_tells_how_the_rounds_ended():
+    with open(os.path.join(REPO_ROOT, "7_circuit_instantiation", br.RUNNER), encoding="utf-8") as f:
+        deploy = f.read()
+    # the tap Monitors, the regulator table and the voltages reach network growth
+    assert "tap_text, TAP_MONITORS = planning_limits.tap_monitor_lines(LOADING_NET, REGCONTROLS)" in deploy
+    assert 'os.path.join(OUT_DIR, "loading_regulators.csv")' in deploy
+    assert 'tables["regulators"], tables["load_max"], tables["band"][1])' in deploy
+    assert "network_growth.apply_items(texts, items, catalog, substation, express, ng)" in deploy
+    assert '"regulator_tap")' in deploy[deploy.index("ROUND_LIMITS = "):deploy.index("ROUND_COLUMNS = ")]
+    # no step applies: the notes go to the rounds table; max_rounds used: one more test of the steps
+    end = deploy[deploy.index("    used, end = 0, None"):deploy.index("    shutil.rmtree(last_dir, ignore_errors=True)\n\n")]
+    assert '["no step applies"] + notes' in end and "step, items, notes = find_step(fatal=False)" in end
+    assert 'network_growth.end_reason("rounds", ng, step, len(items))' in end
+    assert '"baseline_review_why.json"' in end and "network_growth.point_reasons(" in end
+    assert 'end = ("solve", step, len(items))' in end

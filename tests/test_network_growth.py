@@ -155,6 +155,12 @@ def _with(**changes):
     return g
 
 
+def _said(notes):
+    """notes without the lines of the steps that found nothing to answer ("<step>: ...")."""
+    idle = tuple(f"{s}: " for s in ("rebalance_phases",) + ng.STEPS + ng.VOLTAGE_STEPS)
+    return [n for n in notes if not n.startswith(idle)]
+
+
 def _stops(fn, *args):
     try:
         fn(*args)
@@ -174,15 +180,26 @@ def _raises(fn, *args):
 # ---------------------------------------------------------------------------
 # Settings (N1 to N3)
 # ---------------------------------------------------------------------------
+def test_tracked_max_rounds_are_a_backstop_of_50():
+    # the rounds end when no step applies; max_rounds of both blocks is a backstop
+    assert DEFAULTS["network_growth"]["max_rounds"] == 50
+    assert DEFAULTS["baseline_review"]["max_rounds"] == 50
+
+
 def test_tracked_network_growth_block():
     g = growth_settings(DEFAULTS)
     assert g["network_growth"] == {
         "mode": "as_needed",
-        "steps": ["new_feeder", "reconductor", "service_transformer", "regulator_rating", "regulator"],
+        "steps": ["new_feeder", "reconductor", "service_transformer", "regulator_rating", "regulator",
+                  "voltage_reconductor", "voltage_feeder", "voltage_secondary"],
+        "regulator_units": DEFAULTS["network_growth"]["regulator_units"],
         "new_feeder_regulator": "copy",
         "rebalance_phases": False, "open_point": "switch", "head_metric": "largest_phase", "sizing_percent": 75,
-        "max_rounds": 5, "max_item_count": 10, "catalog": "region", "carry_forward": None, "planned": []}
-    assert tuple(g["network_growth"]["steps"]) == ng.STEPS
+        "max_rounds": 50, "max_item_count": 10, "catalog": "region", "carry_forward": None, "planned": []}
+    assert tuple(g["network_growth"]["steps"]) == ng.STEPS + ng.VOLTAGE_STEPS
+    units = {u["kv"]: u["amps"] for u in g["network_growth"]["regulator_units"]}
+    assert sorted(units) == [2.5, 5.0, 7.96, 13.8, 14.4, 19.92]
+    assert units[7.96] == [50, 100, 150, 219, 328, 437, 546, 668] and max(units[14.4]) == 578
     # with growth_years 0, the tracked value, no network growth code runs
     assert g["growth_years"] == 0 and not network_growth_on(g)
     on = growth_settings(dict(_with(), growth_years=10))
@@ -714,8 +731,9 @@ def test_item_bound_on_planned_items():
         deploy = f.read()
     assert deploy.index("network_growth.bound_planned(planned, network_growth.item_bound(ng))") \
         < deploy.index('going = attempt("planned", "planned", planned, [])')
-    stop = deploy[deploy.index("            step, items, notes = network_growth.next_step("):]
-    stop = stop[:stop.index("        for note in notes:")]
+    stop = deploy[deploy.index("    def find_step(fatal=True):"):]
+    stop = stop[:stop.index("    used, end = 0, None")]
+    assert "return network_growth.next_step(" in stop
     assert "except network_growth.NetworkGrowthError as e:" in stop and "sys.exit(1)" in stop
 
 
@@ -851,8 +869,12 @@ def test_regulator_rules_and_statements():
     # customers on the lateral and at the far end: the deepest shared line is m1
     assert ng.regulator_choice(net, _groups(net), {"load_h2": 0.94, "load_c1": 0.92}, SUBSTATION)[0][0]["line"] == "m1"
     assert ng.regulator_choice(net, _groups(net), {"load_c1": 0.92}, SUBSTATION)[0][0]["line"] == "m3"
-    # customers on both sides of bus a: the shared line is the head, which starts at the source bus
-    assert ng.regulator_choice(net, _groups(net), {"load_h1": 0.93, "load_h5": 0.94}, SUBSTATION) == ([], [])
+    # customers on both sides of bus a: the shared line is the head, which starts at the source bus, so
+    # the group gets a note and its parts are tested: load_h1 alone takes fz1
+    items, notes = ng.regulator_choice(net, _groups(net), {"load_h1": 0.93, "load_h5": 0.94}, SUBSTATION)
+    assert [(i["line"], i["_detail"]) for i in items] == [("fz1", "head 1;customers=1")]
+    assert notes == ["head 1: no line regulator for 2 customers under the band: head starts at the source bus, "
+                     "which the substation regulates"]
     assert ng.regulator_choice(net, _groups(net), {}, SUBSTATION) == ([], [])
     # a substation folder without a RegControl: the step does not apply, with a note
     items, notes = ng.regulator_choice(net, _groups(net), {"load_h1": 0.93}, {"transformers": [], "regcontrol": None})
@@ -891,7 +913,10 @@ def test_regulator_rules_and_statements():
     path_customers = {"load_c1": 0.92}
     assert ng.regulator_choice(again, _groups(again), path_customers, SUBSTATION)[0][0]["line"] == "m3"
     only_m2 = dict(path_customers, load_h3=0.93)               # load_h3 hangs on d: the shared line is m2
-    assert ng.regulator_choice(again, _groups(again), only_m2, SUBSTATION) == ([], [])
+    items, notes = ng.regulator_choice(again, _groups(again), only_m2, SUBSTATION)
+    assert [i["line"] for i in items] == ["m3"]                # the part of the group beyond d
+    assert len(notes) == 1 and notes[0].startswith(
+        "head 1: no line regulator for 2 customers under the band: m2 starts at the bus of the regulator ngreg1_")
     assert _raises(ng.apply_items, dict(FILES, **changed), [{"step": "regulator", "line": "m2"}], _catalog(),
                    SUBSTATION, EXPRESS)
     # a line with second circuits is one branch: every circuit moves to the regulator bus, and the
@@ -908,7 +933,9 @@ def test_regulator_rules_and_statements():
     assert rows2[0]["changed"][:2] == [("line", "m2"), ("line", "m2_ng1")]
     after2 = ng.read_network(_text(dict(files2, **reg2)))
     assert not [ln["name"] for ln in after2["extra_lines"] if {ln["b1"], ln["b2"]} != {"c_ngreg1", "d"}]
-    assert ng.regulator_choice(after2, _groups(after2), {"load_c1": 0.92, "load_h3": 0.93}, SUBSTATION) == ([], [])
+    items, notes = ng.regulator_choice(after2, _groups(after2), {"load_c1": 0.92, "load_h3": 0.93}, SUBSTATION)
+    assert [i["line"] for i in items] == ["m3"] and len(notes) == 1 and "m2 starts at the bus of the regulator" \
+        in notes[0]
     # a new feeder that opens the branch opens every circuit of it, and the cut at a bus names the first
     cut, rows2 = ng.apply_items(files2, [{"step": "new_feeder", "cut_bus": "d"}], _catalog(), SUBSTATION, EXPRESS)
     assert cut["Lines.dss"].count("bus1=c.1.2.3 bus2=d.1.2.3 switch=n enabled=n") == 2 and rows2[0]["was"] == "m2 (bus d)"
@@ -1046,7 +1073,11 @@ def test_order_of_the_steps():
     assert step(dict(NG, steps=["regulator", "new_feeder"]))[0] == "regulator"
     assert step(dict(NG, steps=[])) == (None, [], [])                    # a step left out never runs
     ok = _head(_amps(100.0, 100.0, 100.0))
-    assert step(NG, load_min={}, heads=ok, line_rows=_rows(net, {}), tr_rows=[]) == (None, [], [])
+    # nothing over a limit: no step, and every step of the order says what it found nothing of
+    quiet = step(NG, load_min={}, heads=ok, line_rows=_rows(net, {}), tr_rows=[])
+    assert quiet[:2] == (None, []) and [n.split(": ")[0] for n in quiet[2]] == NG["steps"] and _said(quiet[2]) == []
+    assert quiet[2][1] == "reconductor: no line and no head is over its limit"
+    assert quiet[2][4] == "regulator: no customer is outside the band and no regulator is at its highest tap"
     # voltage above the band calls no step
     assert step(NG, load_min={"load_c1": 1.08}, heads=ok, line_rows=_rows(net, {}), tr_rows=[])[0] is None
     # under switch with no candidate the head is left out, and the lines go to the reconductor step
@@ -1124,15 +1155,20 @@ def test_head_on_a_regulator():
             0.95, None, state)
     step, found, notes = ng.next_step(*args)
     assert step == "reconductor" and [i["line"] for i in found] == ["m2"]
-    assert notes == ["head 1 is the regulator reg_head at 110 percent, over head_limit_percent; no new feeder is "
+    assert notes[2].startswith("new_feeder: no head qualifies")
+    assert _said(notes) == ["head 1 is the regulator reg_head at 110 percent, over head_limit_percent; no new feeder is "
                      "built and nothing is rebuilt at the head",
                      "the regulator reg_head is at 120 percent of its kVA, over transformer_limit_percent; a "
                      "regulator is not a service transformer and is not replaced"]
-    assert ng.next_step(*args)[2] == []
+    assert _said(ng.next_step(*args)[2]) == []
     # the line regulator step skips a line that starts at a bus fed by a regulator: the customers on both
-    # sides of b share m1, which starts at a, behind the head regulator (with a line head, m1 is taken)
+    # sides of b share m1, which starts at a, behind the head regulator (with a line head, m1 is taken);
+    # the group gets a note, and its first part, load_c1 beyond d, takes m3
     under = {"load_h1": 0.93, "load_c1": 0.92}
-    assert ng.regulator_choice(net, [group], under, SUBSTATION) == ([], [])
+    items, notes = ng.regulator_choice(net, [group], under, SUBSTATION)
+    assert [i["line"] for i in items] == ["m3"]
+    assert notes == ["head 1: no line regulator for 2 customers under the band: m1 starts at the bus of the "
+                     "regulator reg_head"]
     line_net = ng.read_network(_text())
     assert ng.regulator_choice(line_net, _groups(line_net), under, SUBSTATION)[0][0]["line"] == "m1"
     assert ng.regulator_choice(net, [group], {"load_c1": 0.92}, SUBSTATION)[0][0]["line"] == "m3"
@@ -1165,11 +1201,13 @@ def test_no_line_regulator_upstream_of_a_regulator():
     assert ng.regulator_choice(series, _groups(series), {"load_h3": 0.93}, SUBSTATION) == ([], [note])
     assert ng.regulator_choice(plain, _groups(plain), {"load_h3": 0.93}, SUBSTATION) == \
         ([{"step": "regulator", "line": "lb", "_peak": 0.93, "_detail": "head 1;customers=1"}], [])
-    # one of the two customers under the band is behind the regulator: no item for the head
+    # one of the two customers under the band is behind the regulator: no item for the two, and the
+    # other one, beyond d, takes m3
     under = {"load_h3": 0.93, "load_c1": 0.92}
     assert ng.regulator_choice(lat, _groups(lat), under, SUBSTATION) == \
-        ([], ["head 1: no line regulator on m2, since the regulator reg_lb sits between that line and 1 of the "
-              "customers under the band"])
+        ([{"step": "regulator", "line": "m3", "_peak": 0.92, "_detail": "head 1;customers=1"}],
+         ["head 1: no line regulator on m2, since the regulator reg_lb sits between that line and 1 of the "
+          "customers under the band"])
     assert ng.regulator_choice(plain, _groups(plain), under, SUBSTATION) == \
         ([{"step": "regulator", "line": "m2", "_peak": 0.92, "_detail": "head 1;customers=2"}], [])
     # no regulator between the line and the customers: the item stands
@@ -1356,7 +1394,7 @@ def test_note_of_a_head_regulator_no_step_acts_on():
     def step(settings, catalog, state=None, peaks=None):
         found = ng.next_step(net, [head], _rows(net, peaks or {}), trs, at, {}, catalog, SUBSTATION, settings, LIMITS,
                              0.95, express.get(settings["new_feeder_regulator"]), state or ng.new_state())
-        return found[0], [ng.public(i) for i in found[1]], found[2]
+        return found[0], [ng.public(i) for i in found[1]], _said(found[2])
 
     # the defaults: the rating step replaces the regulator, no note
     assert step(NG, _reg_catalog()) == ("regulator_rating", [{"step": "regulator_rating", "transformer": "reg_head",
@@ -1494,3 +1532,342 @@ def test_summary_counts_the_replaced_regulators():
     row = row[:row.index("})") + 2]
     assert row.endswith('"regulators_replaced": len(by_step["regulator_rating"])})')
     assert "regulator_rating" in ng.ITEM_STEPS
+
+
+# ---------------------------------------------------------------------------
+# The steps called by voltage: the units of a line regulator, where it may stand, the
+# lines rebuilt for voltage, the new feeder for voltage, and the reasons
+# ---------------------------------------------------------------------------
+BASE_V = 12470.0 / math.sqrt(3.0)   # volts to ground of the made-up feeder
+
+
+def _volt_rows(net, peaks, low, high=None):
+    """line_rows with a peak current per line and the lowest (and highest) voltage of
+    terminal 1 in per unit: low and high are {line: per unit}."""
+    volts = {name: (v * BASE_V, 7, (high or {}).get(name, v) * BASE_V, 9) for name, v in low.items()}
+    return pl.line_rows(net, {name: (amps, 5) for name, amps in peaks.items()}, DATES, (), volts)
+
+
+def test_regulator_units_of_the_catalogue():
+    assert ng.regulator_units(NG, 12.47 / math.sqrt(3.0)) == (7.96, [50.0, 100.0, 150.0, 219.0, 328.0, 437.0, 546.0, 668.0])
+    assert ng.regulator_units(NG, 25.0 / math.sqrt(3.0))[0] == 14.4          # within 1 percent of the class
+    assert ng.regulator_units(NG, 4.16 / math.sqrt(3.0))[0] == 2.5
+    assert ng.regulator_units(NG, 21.0) == (None, [])                        # above every class
+    assert ng.regulator_units(None, 7.2) is None and ng.regulator_units(dict(NG, regulator_units=None), 7.2) is None
+    for bad in ("668", [], [{"kv": 7.96}], [{"kv": 7.96, "amps": []}], [{"kv": 0, "amps": [50]}],
+                [{"kv": 7.96, "amps": [50, -1]}], [{"kv": 7.96, "amps": [50], "name": "x"}]):
+        if bad == []:
+            assert ng.regulator_units(dict(NG, regulator_units=bad), 7.2) == (None, [])
+        else:
+            assert _raises(ng.regulator_units, dict(NG, regulator_units=bad), 7.2)
+    # the smallest unit at or above the ampacity the regulator stands for, else the largest
+    assert ng.regulator_unit(NG, 100.0, 7.2) == (100.0, 7.96)
+    assert ng.regulator_unit(NG, 120.0, 7.2) == (150.0, 7.96)
+    assert ng.regulator_unit(NG, 1500.0, 7.2) == (668.0, 7.96)
+    assert ng.regulator_unit(None, 1500.0, 7.2) == (1500.0, None)            # no catalogue: the ampacity
+    assert ng.regulator_unit(NG, 100.0, 21.0) == (None, None)
+
+
+def test_regulator_item_takes_a_unit():
+    kv = 12.47 / math.sqrt(3.0)
+    item = {"step": "regulator", "line": "m2", "_detail": "head 1;customers=1"}
+    changed, rows = ng.apply_items(FILES, [dict(item)], _catalog(), SUBSTATION, EXPRESS, NG)
+    assert math.isclose(rows[0]["kva"], 100.0 * kv)                           # m2 is a 100 A line: the 100 A unit
+    assert rows[0]["detail"] == "head 1;customers=1;unit_amps=100;class_kv=7.96;line_amps=100"
+    assert f"kva={100.0 * kv:.10g}" in changed["Transformers.dss"]
+    # two circuits of 200 A stand for 400 A: the 437 A unit
+    two, _ = ng.apply_items(FILES, [{"step": "reconductor", "line": "m2", "linecode": "3P_OH_B", "circuits": 2}],
+                            _catalog(), SUBSTATION, EXPRESS)
+    _, rows = ng.apply_items(dict(FILES, **two), [dict(item)], _catalog(), SUBSTATION, EXPRESS, NG)
+    assert math.isclose(rows[0]["kva"], 437.0 * kv) and "unit_amps=437" in rows[0]["detail"]
+    # a class whose largest unit is below the line: that unit
+    small = dict(NG, regulator_units=[{"kv": 7.96, "amps": [50, 80]}])
+    _, rows = ng.apply_items(FILES, [dict(item)], _catalog(), SUBSTATION, EXPRESS, small)
+    assert math.isclose(rows[0]["kva"], 80.0 * kv) and "unit_amps=80;class_kv=7.96;line_amps=100" in rows[0]["detail"]
+    # no class for the voltage: the item cannot be built
+    assert _raises(ng.apply_items, FILES, [dict(item)], _catalog(), SUBSTATION, EXPRESS,
+                   dict(NG, regulator_units=[{"kv": 2.5, "amps": [200]}]))
+    # null: the ampacity of the line, and no detail of a unit
+    _, rows = ng.apply_items(FILES, [dict(item)], _catalog(), SUBSTATION, EXPRESS, dict(NG, regulator_units=None))
+    assert math.isclose(rows[0]["kva"], 100.0 * kv) and rows[0]["detail"] == "head 1;customers=1"
+
+
+def test_regulator_not_built_above_its_largest_unit():
+    net = ng.read_network(_text())
+    small = dict(NG, regulator_units=[{"kv": 7.96, "amps": [50, 80]}])          # m3 is a 100 A line
+    under = {"load_c1": 0.92}
+    ok = ng.regulator_choice(net, _groups(net), under, SUBSTATION, _rows(net, {"m3": 60.0}), None, small, 0.95)
+    assert [i["line"] for i in ok[0]] == ["m3"] and ok[1] == []                 # 60 A is 75 percent of 80 A
+    why = {}
+    items, notes = ng.regulator_choice(net, _groups(net), under, SUBSTATION,
+                                       _rows(net, {"m3": 61.0, "m2": 61.0, "m1": 61.0, "head": 61.0}), None, small,
+                                       0.95, why)
+    # m3 and m2 carry too much for the 80 A unit; sw2, sw1 and m1 are 200 A lines whose unit, 80 A, is also the
+    # largest, and they have no peak here, so the first line that qualifies is the switch sw2
+    assert [i["line"] for i in items] == ["sw2"] and notes == []
+    rows = _rows(net, {name: 61.0 for name in ("head", "m1", "sw1", "m2", "sw2", "m3")})
+    items, notes = ng.regulator_choice(net, _groups(net), under, SUBSTATION, rows, None, small, 0.95, why)
+    assert items == [] and notes == [
+        "head 1: no line regulator for 1 customers under the band: m3 carries 61 A at its peak, above "
+        "sizing_percent of the 80 A of the largest unit of the 7.96 kV class"]
+    assert why == {"load_c1": notes[0]}
+    # with the units of the tracked settings every line of the feeder is at or under a unit
+    assert ng.regulator_choice(net, _groups(net), under, SUBSTATION, rows, None, NG, 0.95)[0][0]["line"] == "m3"
+
+
+def test_regulator_only_where_it_keeps_a_reserve():
+    net = ng.read_network(_text())
+    under = {"load_c1": 0.90}
+    edge = (123.6 - 1.992 / 2.0) * 60.0 / BASE_V                                # the low edge of the band
+    need = edge / (1.1 - ng.REGULATOR_RESERVE_TAPS * ng.REGULATOR_TAP_STEP)    # the lowest input voltage that holds
+    assert ng.REGULATOR_RESERVE_TAPS == 4 and math.isclose(ng.REGULATOR_TAP_STEP, 0.00625)
+    assert 0.950 < need < 0.951
+    volts = {"head": 1.03, "m1": 1.0, "sw1": 0.97, "m2": 0.97, "sw2": 0.94, "m3": 0.94}
+    # m3 and sw2 start where the voltage is too low; m2, one line up, holds
+    items, notes = ng.regulator_choice(net, _groups(net), under, SUBSTATION, _volt_rows(net, {}, volts), None, NG, 0.95)
+    assert [i["line"] for i in items] == ["m2"] and notes == []
+    # no line holds: a note, and the parts of the group are not tested, since the answer is upstream
+    low = dict(volts, head=1.03, m1=0.94, sw1=0.94, m2=0.94)
+    two = {"load_c1": 0.90, "load_h3": 0.91}
+    items, notes = ng.regulator_choice(net, _groups(net), two, SUBSTATION, _volt_rows(net, {}, low), None, NG, 0.95)
+    assert items == [] and notes == [
+        f"head 1: no line regulator for 2 customers under the band: m2 has 0.9400 pu at its lowest, and a regulator "
+        f"there reaches {edge:.4f} pu, the low edge of its band, with fewer than 4 taps of reserve"]
+    # under deep the parts are tested; none holds either, and the note counts them
+    items, notes = ng.regulator_choice(net, _groups(net), two, SUBSTATION, _volt_rows(net, {}, low), None, NG, 0.95,
+                                       None, True)
+    assert items == [] and len(notes) == 3 and notes[1].startswith("head 1: no line regulator for 1 customers")
+
+
+def test_regulator_for_customers_above_the_band():
+    net = ng.read_network(_text())
+    top = (123.6 + 1.992 / 2.0) * 60.0 / BASE_V                                 # the high edge of the band
+    flat = {name: 1.0 for name in ("head", "m1", "sw1", "m2", "sw2", "m3")}
+    high = dict(flat, m3=1.07, sw2=1.07)
+    rows = _volt_rows(net, {}, flat, high)
+    assert rows[5]["v_max_pu"] == 1.07 and rows[5]["v_max_step"] == 9 and rows[5]["v_min_step"] == 7
+    points = ng.voltage_points(net, {}, rows, None, 0.95, {"load_c1": 1.07})
+    assert [(p["name"], p["under"], p["high"], p["value"], p["side"]) for p in points] == \
+        [("load_c1", False, 1.07, 1.07, "mv")]
+    items, notes = ng.regulator_choice(net, _groups(net), {}, SUBSTATION, rows, None, NG, 0.95, None, False,
+                                       {"load_c1": 1.07})
+    assert [(i["line"], i["_peak"], i["_detail"]) for i in items] == [("m3", 1.07, "head 1;customers=0;customers_above=1")]
+    # the voltage that reaches the line is within the regulator's band: the rise is behind it, no regulator
+    items, notes = ng.regulator_choice(net, _groups(net), {}, SUBSTATION, _volt_rows(net, {}, flat, flat), None, NG,
+                                       0.95, None, False, {"load_c1": 1.07})
+    assert items == [] and notes == [
+        "head 1: no line regulator for 0 customers under the band and 1 above it: m3 has 1.0000 pu at its highest, "
+        "within the band of a regulator there, so the rise is behind it"]
+    assert top > 1.03
+    # the other steps called by voltage leave a customer that is only above the band alone
+    assert ng.voltage_reconductor_items(net, points, rows, _catalog(True), NG, 0.95) == ([], [])
+    assert ng.voltage_secondary_items(net, points, rows, _catalog(True), NG, 0.95) == ([], [])
+    assert ng.customers_over({"load_c1": 1.07, "load_h1_1": 1.06, "load_h1_2": 1.04}, 1.05) == \
+        {"load_c1": 1.07, "load_h1": 1.06}
+    # next_step passes the customers above the band to the regulator step alone
+    found = ng.next_step(net, [_head(_amps(100.0, 100.0, 100.0))], rows, [], {1: {}}, {"load_c1": 1.0}, _catalog(),
+                         SUBSTATION, NG, LIMITS, 0.95, EXPRESS, ng.new_state(), (), None, {"load_c1": 1.07}, 1.05)
+    assert found[0] == "regulator" and found[1][0]["line"] == "m3"
+
+
+def test_regulator_at_its_highest_tap_is_a_voltage_point():
+    lat = ng.read_network(_text(LAT_FILES))
+    taps = [{"regulator": "reg_lb", "steps_at_high": 2, "steps_at_low": 0, "at_limit": 1}]
+    assert ng.tap_holders(taps) == {"reg_lb"} and ng.tap_holders(None) == set()
+    assert ng.tap_holders([dict(taps[0], steps_at_high=0, steps_at_low=3)]) == set()   # the lowest tap is no point
+    points = ng.voltage_points(lat, {"load_h3": 0.9}, None, taps, 0.95)
+    assert [(p["name"], p["kind"], p["bus"], p["side"]) for p in points] == \
+        [("load_h3", "customer", "h3", "mv"), ("reg_lb", "regulator", "g0", "mv")]
+    assert [ln["name"] for ln in points[1]["path"]] == ["head", "m1", "sw1", "m2", "lb"]
+    # at its highest tap the regulator passes a higher input voltage on: lb, upstream of it, takes a regulator
+    items, notes = ng.regulator_choice(lat, _groups(lat), {"load_h3": 0.9}, SUBSTATION, None, taps)
+    assert [(i["line"], i["_detail"]) for i in items] == [("lb", "head 1;customers=1;regulators_at_highest_tap=1")]
+    assert notes == []
+    # the regulator alone, with every customer within the band, calls the step as well
+    items, _ = ng.regulator_choice(lat, _groups(lat), {}, SUBSTATION, None, taps)
+    assert [(i["line"], i["_detail"]) for i in items] == [("lb", "head 1;customers=0;regulators_at_highest_tap=1")]
+
+
+def test_voltage_points_have_a_side():
+    net = ng.read_network(_text())
+    volts = {"head": 1.03, "m1": 1.0, "sw1": 0.99, "fz1": 0.99, "lat1": 0.98, "m2": 0.96, "sw2": 0.93, "m3": 0.93,
+             "lb": 0.96}
+    rows = _volt_rows(net, {}, volts)
+    assert ng.bus_voltages(rows)["src"] == 1.03 and ng.bus_voltages(rows, "v_max_pu")["e"] == 0.93
+    under = {"load_h1": 0.90, "load_h2": 0.945, "load_c1": 0.90, "load_h3": 0.94}
+    sides = {p["name"]: (p["mv"], p["side"]) for p in ng.voltage_points(net, under, rows, None, 0.95)}
+    # load_h1: 0.98 at the bus of its transformer, where lat1 starts: 0.08 lost behind it against 0.05 before it
+    assert sides["load_h1"] == (0.98, "lv")
+    # load_h2: 0.98 at its medium-voltage end, 0.035 lost behind it against 0.05 before it
+    assert sides["load_h2"] == (0.98, "mv")
+    # load_c1: its medium-voltage end is under the band, whatever it loses behind its transformer
+    assert sides["load_c1"] == (0.93, "mv")
+    assert sides["load_h3"] == (0.96, "mv")
+    # without voltages every customer is on the medium-voltage side
+    assert {p["side"] for p in ng.voltage_points(net, under, _rows(net, {}), None, 0.95)} == {"mv"}
+    # the regulator step leaves the low-voltage side to the secondary step, and says so
+    items, notes = ng.regulator_choice(net, _groups(net), {"load_h1": 0.90}, SUBSTATION, rows, None, NG, 0.95)
+    assert items == [] and notes == ["no line regulator: the 1 customers under the band lose more voltage behind "
+                                     "their service transformer than on the way to it"]
+
+
+def test_medium_voltage_lines_rebuilt_for_voltage():
+    net = ng.read_network(_text())
+    z_own, z_c = abs(complex(0.2, 0.6)) / 1000.0, abs(complex(0.1, 0.5)) / 1000.0     # ohm per metre
+    peaks = {"head": 150.0, "m1": 150.0, "m2": 120.0, "m3": 100.0}
+    volts = {"head": 1.03, "m1": 1.0, "sw1": 0.97, "m2": 0.97, "sw2": 0.9487, "m3": 0.9487}
+    rows = _volt_rows(net, peaks, volts)
+    points = ng.voltage_points(net, {"load_c1": 0.93}, rows, None, 0.95)
+    assert math.isclose(points[0]["mv"], 0.9487) and points[0]["side"] == "mv"
+    gain = {name: peaks[name] * (z_own - z_c) * length / BASE_V
+            for name, length in (("head", 100.0), ("m1", 200.0), ("m2", 300.0), ("m3", 100.0))}
+    assert gain["head"] + gain["m1"] + gain["m2"] > 0.95 - 0.9487 > gain["head"] + gain["m1"]
+    # the lines with the largest gain per metre first, head and m1 (150 A), then m2, until the gap is covered
+    items, notes = ng.voltage_reconductor_items(net, points, rows, _catalog(True), NG, 0.95)
+    assert [(i["line"], i["linecode"], i["circuits"]) for i in items] == \
+        [("head", "3P_OH_C", 1), ("m1", "3P_OH_C", 1), ("m2", "3P_OH_C", 1)] and notes == []
+    assert items[2]["_detail"] == f"for voltage;circuits_before=1;gain_pu={gain['m2']:.6g}" and items[2]["_peak"] == 120.0
+    assert all(i["step"] == "reconductor" for i in items)
+    # the catalog of the feeder alone holds no code of lower impedance: the customer is left out, with a note
+    why = {}
+    items, notes = ng.voltage_reconductor_items(net, points, rows, _catalog(), NG, 0.95, why)
+    assert items == [] and notes == [
+        "voltage_reconductor: 1 customers under the band are not covered; for the lowest, load_c1 at 0.9300 pu, the "
+        "medium-voltage lines of its path gain 0.0000 pu of the 0.0013 pu it lacks"]
+    assert why == {"load_c1": "voltage_reconductor: the medium-voltage lines of its path gain 0.0000 pu of the "
+                              "0.0013 pu it lacks"}
+    # a gap the lower impedance cannot close: nothing is built, and no second circuit at medium voltage
+    far = ng.voltage_points(net, {"load_c1": 0.80}, _volt_rows(net, peaks, dict(volts, sw2=0.90, m3=0.90)), None, 0.95)
+    items, notes = ng.voltage_reconductor_items(net, far, rows, _catalog(True), NG, 0.95)
+    assert items == [] and len(notes) == 1 and "are not covered" in notes[0]
+    # the built items are reconductor items that apply_items builds
+    built, _ = ng.voltage_reconductor_items(net, points, rows, _catalog(True), NG, 0.95)
+    changed, out = ng.apply_items(FILES, [dict(i) for i in built], _catalog(True), SUBSTATION, EXPRESS)
+    assert changed["Lines.dss"].count("Linecode=3P_OH_C") == 3 and [r["count"] for r in out] == [1, 1, 1]
+
+
+def test_secondary_lines_rebuilt_for_voltage():
+    net = ng.read_network(_text())
+    z = abs(complex(0.9 - 0.3, 0.5 - 0.4)) / 1000.0                              # LV_TRI, ohm per metre
+    drop = 100.0 * z * 20.0 / 120.0                                              # 100 A on the 20 m of s1, per unit
+    volts = {"head": 1.03, "m1": 1.02, "sw1": 1.01, "fz1": 1.01, "lat1": 1.0}
+    rows = _volt_rows(net, {"s1": 100.0}, volts)
+    assert ng._service_lines(net, "h1")[1] == 120.0 and [ln["name"] for ln in ng._service_lines(net, "h1")[0]] == ["s1"]
+    assert ng._service_lines(net, "c1")[1] == 480.0 / math.sqrt(3.0) and ng._service_lines(net, "f") == ([], None)
+
+    def items_for(value, settings=NG):
+        points = ng.voltage_points(net, {"load_h1": value}, rows, None, 0.95)
+        return ng.voltage_secondary_items(net, points, rows, _catalog(), settings, 0.95)
+
+    # one more circuit halves the drop, a third takes a sixth more
+    assert 0.95 - 0.947 < drop / 2.0 < 0.95 - 0.944 < drop / 2.0 + drop / 6.0
+    items, notes = items_for(0.947)
+    assert [(i["step"], i["line"], i["linecode"], i["circuits"]) for i in items] == [("reconductor", "s1", "LV_TRI", 2)]
+    assert notes == [] and items[0]["_detail"] == f"for voltage;circuits_before=1;gain_pu={drop / 2.0:.6g}"
+    assert [i["circuits"] for i in items_for(0.944)[0]] == [3]
+    # the bound on the count of circuits holds: with 2 circuits at most the second gap is not covered
+    items, notes = items_for(0.944, dict(NG, max_item_count=2))
+    assert items == [] and notes == [
+        f"voltage_secondary: 1 customers under the band are not covered; for the lowest, load_h1 at 0.9440 pu, the "
+        f"low-voltage lines of its path gain {drop / 2.0:.4f} pu of the 0.0060 pu it lacks"]
+    # more than every circuit can gain: nothing is built
+    assert items_for(0.93)[0] == [] and "are not covered" in items_for(0.93)[1][0]
+    # a line without a peak current is no candidate
+    points = ng.voltage_points(net, {"load_h1": 0.947}, rows, None, 0.95)
+    assert ng.voltage_secondary_items(net, points, _volt_rows(net, {}, volts), _catalog(), NG, 0.95)[0] == []
+    # the item is a reconductor item with a second circuit
+    changed, out = ng.apply_items(FILES, [dict(items_for(0.947)[0][0])], _catalog(), SUBSTATION, EXPRESS)
+    assert "New Line.s1_ng1 " in changed["Lines.dss"] and (out[0]["count_before"], out[0]["count"]) == (1, 2)
+
+
+def test_new_feeder_called_by_voltage():
+    net = ng.read_network(_text())
+    head = _amps(150.0, 150.0, 150.0)
+    at = {1: {"head": head, "sw1": _amps(90.0, 80.0, 85.0), "sw2": _amps(50.0, 45.0, 40.0),
+              "sw3": _amps(60.0, 50.0, 45.0)}}
+    groups = ng.head_groups(net, [_head(head)], at, "largest_phase")
+    volts = {"head": 1.03, "m1": 1.0, "sw1": 0.97, "m2": 0.96, "sw2": 0.93, "m3": 0.93, "sw3": 1.0, "mx": 0.99}
+    rows = _volt_rows(net, {}, volts)
+    points = ng.voltage_points(net, {"load_c1": 0.90}, rows, None, 0.95)
+    z = abs(complex(0.2, 0.6)) / 1000.0
+    estimate = 1.03 - 90.0 * z * 301.0 / BASE_V                                   # the express line to bus c
+    items, notes = ng.voltage_feeder_choice(net, groups, points, rows, at, NG, LIMITS, EXPRESS)
+    # sw1 and sw2 both move load_c1 and both raise the voltage behind them; sw1 leaves the smaller largest
+    # loading of the two heads (90 / 200 against 100 / 200); sw3 moves no customer under the band
+    assert [ng.public(i) for i in items] == [{"step": "new_feeder", "open": "sw1"}] and notes == []
+    assert items[0]["_detail"] == (f"for=voltage;head=1;step=5;amps=[90.0, 80.0, 85.0];kind=switch;set=sizing;"
+                                   f"estimate_pu={round(estimate, 4)};now_pu=0.96;candidates=3;points=1;moved=1")
+    # the voltage behind sw1 is already above the estimate, and sw2 carries nothing: no open point, and a note
+    high = _volt_rows(net, {}, dict(volts, m2=1.029))
+    only = {1: {"head": head, "sw1": _amps(90.0, 80.0, 85.0), "sw3": _amps(60.0, 50.0, 45.0)}}
+    why = {}
+    items, notes = ng.voltage_feeder_choice(net, groups, ng.voltage_points(net, {"load_c1": 0.90}, high, None, 0.95),
+                                            high, only, NG, LIMITS, EXPRESS, (), why)
+    assert items == [] and notes == [
+        "head 1: no new feeder for voltage for 1 customers under the band: of 2 open points, 0 hold such a point "
+        "and would have a higher voltage behind an express line, and none of those is within head_limit_percent of "
+        "the express LineCode"] and why == {"load_c1": notes[0]}
+    # no express LineCode, and a customer on the low-voltage side: nothing to answer
+    assert ng.voltage_feeder_choice(net, groups, points, rows, at, NG, LIMITS, None) == \
+        ([], ["no new feeder for voltage: no express LineCode on this circuit"])
+    lv = ng.voltage_points(net, {"load_h1": 0.80}, _volt_rows(net, {}, dict(volts, fz1=1.0, lat1=1.0)), None, 0.95)
+    assert [p["side"] for p in lv] == ["lv"] and ng.voltage_feeder_choice(net, groups, lv, rows, at, NG, LIMITS,
+                                                                           EXPRESS) == ([], [])
+    # the item is a new feeder as every other
+    changed, out = ng.apply_items(FILES, [{"step": "new_feeder", "open": "sw1"}], _catalog(), SUBSTATION, EXPRESS)
+    assert "New Line.ng_express_2 " in changed["Lines.dss"] and out[0]["length_m"] == 301.0
+
+
+def test_order_and_reasons_of_the_voltage_steps():
+    net = ng.read_network(_text())
+    head = _amps(150.0, 150.0, 150.0)
+    at = {1: {"head": head, "sw1": _amps(90.0, 80.0, 85.0), "sw2": _amps(50.0, 45.0, 40.0)}}
+    volts = {"head": 1.03, "m1": 0.94, "sw1": 0.94, "m2": 0.94, "sw2": 0.93, "m3": 0.93, "fz1": 0.94, "lat1": 0.94}
+    rows = _volt_rows(net, {name: 90.0 for name in ("head", "m1", "m2", "m3", "s4")}, volts)
+
+    def step(steps, load_min=None, state=None, line_rows=rows):
+        state = state if state is not None else ng.new_state()
+        found = ng.next_step(net, [_head(head)], line_rows, [], at, load_min or {"load_c1": 0.80}, _catalog(),
+                             SUBSTATION, dict(NG, steps=steps), LIMITS, 0.95, EXPRESS, state)
+        return found, state
+
+    order = ["regulator", "voltage_reconductor", "voltage_feeder", "voltage_secondary"]
+    # no line holds a regulator, no code of lower impedance: the new feeder for voltage applies, and the
+    # round keeps the reason of each step tested before it
+    (name, items, notes), state = step(order)
+    assert name == "voltage_feeder" and items[0]["open"] == "sw1"
+    assert len(notes) == 2 and notes[0].startswith("head 1: no line regulator for 1 customers under the band: m3 has")
+    assert notes[1].startswith("voltage_reconductor: 1 customers under the band are not covered")
+    assert sorted(state["notes"]) == ["regulator", "voltage_reconductor"] and len(state["why"]["load_c1"]) == 2
+    # without the feeder step no step applies, and the reasons name every step
+    (name, items, notes), state = step(order[:2] + order[3:])
+    assert name is None and len(notes) == 3 and notes[2].startswith("voltage_secondary: 1 customers under the band")
+    limits = ng.limit_reasons("none", dict(NG, steps=order[:2] + order[3:]), state)
+    assert limits["voltage_low"] == "no step applies: " + "; ".join(notes[:2] + ["voltage_feeder is not in steps"]
+                                                                     + notes[2:])
+    assert limits["line"] == "no step applies: new_feeder is not in steps; reconductor is not in steps"
+    assert limits["voltage_high"] == "no step applies: " + notes[0]
+    assert ng.point_reasons("none", NG, state) == {"load_c1": "no step applies: " + "; ".join(
+        [notes[0], state["why"]["load_c1"][1], state["why"]["load_c1"][2]])}
+    # the rounds ended with a step that still applies, or a solve failed: one reason for every limit and point
+    ended = "rounds ended: max_rounds is 50, and the step voltage_feeder still applies (1 items)"
+    assert ng.end_reason("rounds", NG, "voltage_feeder", 1) == ended and ng.end_reason("none", NG) == ""
+    assert set(ng.limit_reasons("rounds", NG, state, "voltage_feeder", 1).values()) == {ended}
+    assert ng.point_reasons("rounds", NG, state, "voltage_feeder", 1) == {"load_c1": ended}
+    assert ng.limit_reasons("solve", NG, state, "regulator")["transformer"] == \
+        "solve check failed: the solve after regulator failed and the step was undone"
+    assert ng.limit_reasons("rounds", NG, state)["line"].startswith("no step applies")
+    assert sorted(ng.LIMIT_STEPS) == ["head", "head_phase", "line", "regulator_tap", "transformer", "voltage_high",
+                                      "voltage_low"]
+    # when no step applies, the regulator step is asked once more for the parts of a group it left alone:
+    # load_c1 and load_h1 share m1, too low for a regulator; of the parts, load_c1 comes first, and the
+    # switch sw1 on its path holds
+    two = dict(volts, sw1=0.97, fz1=0.97, lat1=0.97)
+    (name, items, notes), _ = step(["regulator"], {"load_c1": 0.80, "load_h1": 0.93}, None, _volt_rows(net, {}, two))
+    assert name == "regulator" and [i["line"] for i in items] == ["sw1"]
+    assert notes[0].startswith("head 1: no line regulator for 2 customers under the band: m1 has 0.9400 pu")
+    # the thermal steps come first and each says why it built nothing
+    (name, items, notes), _ = step(["reconductor", "service_transformer"] + order)
+    assert name == "voltage_feeder" and notes[:2] == [
+        "reconductor: no line and no head is over its limit",
+        "service_transformer: no service transformer is over transformer_limit_percent"]
