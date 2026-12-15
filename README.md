@@ -127,6 +127,8 @@ Verified again on 2026-12-13: a fresh clone at `0fb99db`, with `max_rounds` of n
 
 Verified again on 2026-12-15: a fresh clone at `381d4d8`, with the building list given by the caller added and `building_assignment.mode` at its default `draw`, and load growth and the baseline review off by default, reproduced the eight case-seasons against the tree of `0fb99db` in the record above; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files, which record the commit and the start time, and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`. No file was in one tree only.
 
+Verified again on 2026-12-15: a fresh clone at `11f918a`, with the row of the customers below Range B added to the limits table of the baseline review, and `building_assignment.mode` at its default `draw` and load growth and the baseline review off by default, reproduced the eight case-seasons against the tree of `381d4d8` in the record above; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files, which record the commit and the start time, and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`. No file was in one tree only.
+
 ## Run Sequence
 
 `run_case.py` runs every phase with the `PIPELINE_*` variables set. To run one phase by hand, run it through `run_case.py` from the repository root. `--phase <id>` runs that phase in the existing workspace:
