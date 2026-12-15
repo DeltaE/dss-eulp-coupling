@@ -27,6 +27,24 @@ quota:
 # loads and not their peaks.
 matching_basis: monthly_peak
 
+# Who chooses the building of each customer.
+# draw (the default): Phase 4 draws one building per load shape among the buildings
+# Phase 3 matched to it. file is not read.
+# given: the caller's CSV names the buildings and Phase 4 does not draw. file is its
+# path, relative to the --settings folder, or absolute. Its header is
+# representative,shape,sector,bldg_id,count: one row per feeder, load shape
+# (Parquet_Name of parsed_loads_SUMMARY.csv) and building, with count the customers of
+# that shape on that feeder that take the building. Phase 4 stops unless every building is
+# in the matched set of its shape and the counts of each feeder and shape add up to its
+# existing customers (building_list.py; README, "A building list given by the caller").
+# ASSUMPTION: within a load shape the listed buildings go to the customers in a fixed
+# order, customers by name and buildings by bldg_id. The list fixes how many customers of
+# a shape take each building; another order moves buildings between customers of the same
+# shape on the same feeder.
+building_assignment:
+  mode: draw
+  file: null
+
 # EULP releases on the OEDI data lake that Phase 5a downloads from. Each release sits in
 # the OEDI folder
 # https://oedi-data-lake.s3.amazonaws.com/nrel-pds-building-stock/end-use-load-profiles-for-us-building-stock/<year>/<release>/

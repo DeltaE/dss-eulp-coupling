@@ -55,6 +55,7 @@ from pipeline_utils import load_mixes
 from pipeline_utils import (SETTINGS_ENV, check_settings_dir, merge_settings, read_settings_file,
                             settings_key_paths)
 from pipeline_utils import GIVEN_DAYS_FILE, read_given_days, uses_mix_days
+from pipeline_utils import building_assignment
 from pipeline_utils import horizon_days
 from pipeline_utils import growth_on, growth_settings, load_growth
 import baseline_review
@@ -336,6 +337,11 @@ def write_manifest(run_dir: Path, resolved: dict, season: str) -> None:
         (run_dir / "settings").mkdir(exist_ok=True)
         for name in resolved["settings_files"]:
             shutil.copy2(Path(resolved["settings"]) / name, run_dir / "settings" / name)
+    if resolved.get("building_list"):
+        # building_assignment given: the caller's list, beside the copies of the settings files
+        manifest["building_assignment"] = {"mode": "given", "file": resolved["building_list"]}
+        (run_dir / "settings").mkdir(exist_ok=True)
+        shutil.copy2(resolved["building_list"], run_dir / "settings" / Path(resolved["building_list"]).name)
     with open(run_dir / "resolved_case.yaml", "w", encoding="utf-8") as fh:
         yaml.safe_dump(manifest, fh, sort_keys=False)
 
@@ -430,6 +436,11 @@ def main() -> None:
             f"{feeder} {season} {month:02d}-{day:02d}"
             for (feeder, season), (month, day) in given_days.items())
     resolved["peak_day_rule"] = rule
+    # building_assignment (who chooses the buildings): a bad mode, or given without its
+    # file, stops here before any phase runs. Phase 4 reads and checks the file.
+    building_mode, building_list_file = building_assignment(pipeline_config, settings)
+    if building_mode == "given":
+        resolved["building_list"] = building_list_file.as_posix()
     # horizon_days (the window of days around the peak day): a value that is not a whole
     # number of days, 1 or above, stops here before any phase runs.
     horizon_days(pipeline_config)
@@ -458,6 +469,8 @@ def main() -> None:
     print(f"  PIPELINE_PARQUET_ROOT={resolved['parquet_root']}")
     print(f"  PIPELINE_EULP_METADATA_ROOT={resolved['eulp_metadata_root']}")
     print(f"  peak_day_rule={rule}")
+    if resolved.get("building_list"):
+        print(f"  building_assignment=given file={resolved['building_list']}")
     if settings:
         print(f"  settings={resolved['settings']}")
         for name, paths in resolved["settings_files"].items():

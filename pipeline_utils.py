@@ -196,6 +196,44 @@ def read_given_days(folder):
     return days
 
 
+# building_assignment (pipeline_config.yaml): draw, Phase 4 draws the buildings; given,
+# the caller's list names them (building_list.py).
+BUILDING_MODES = ("draw", "given")
+
+
+def building_assignment(cfg, settings_dir=None):
+    """(mode, file) of building_assignment in the loaded pipeline_config.yaml: file is
+    None under draw, and under given the path of the caller's list, absolute or relative
+    to settings_dir (the --settings folder; None takes PIPELINE_SETTINGS_DIR). A mode
+    other than draw or given, given without a file, a relative file without a settings
+    folder, or a file that does not exist prints [FAIL] and exits 1."""
+    block = cfg.get("building_assignment")
+    mode = block.get("mode") if isinstance(block, dict) else None
+    if mode not in BUILDING_MODES:
+        print(f"[FAIL] building_assignment.mode in pipeline_config.yaml is {mode!r}; "
+              f"expected one of {', '.join(BUILDING_MODES)}.")
+        sys.exit(1)
+    if mode == "draw":
+        return mode, None
+    name = block.get("file")
+    if not (isinstance(name, str) and name):
+        print(f"[FAIL] building_assignment.mode is given but building_assignment.file is {name!r}; "
+              f"expected the path of the caller's CSV.")
+        sys.exit(1)
+    path = Path(name)
+    if not path.is_absolute():
+        folder = settings_dir or os.environ.get(SETTINGS_ENV)
+        if not folder:
+            print(f"[FAIL] building_assignment.file is {name!r}, a relative path; it needs "
+                  f"--settings <folder> holding the file, or an absolute path.")
+            sys.exit(1)
+        path = Path(folder) / path
+    if not path.is_file():
+        print(f"[FAIL] building_assignment.file {path.as_posix()} not found.")
+        sys.exit(1)
+    return mode, path
+
+
 def uses_mix_days(rule, baseline_only, growth=False):
     """Whether a circuit reads its day and profiles from <work_root>/mix_days/<mix>/:
     always under peak_day_rule given and per_substation, and under per_circuit for a mix
