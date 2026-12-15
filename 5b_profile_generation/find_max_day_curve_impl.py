@@ -133,6 +133,7 @@ from pipeline_utils import WINDOW_YEAR, horizon_days, window_dates
 from pipeline_utils import growth_on, growth_settings, load_growth, read_growth_plan
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '7_circuit_instantiation'))
 from heating_split import is_baseline_only, load_segment, read_loads, split_heating
+import building_list
 
 START_PROCESS = time.time()
 
@@ -399,6 +400,8 @@ def run_mix(mix_name):
 
         # 1) Labels, as Phase 7b gives them
         unique_bases, base_to_daily = read_loads(loads_src)
+        # building_assignment given: every customer on its own loadshape
+        base_to_daily = building_list.customer_shapes(cfg, feeder_name, base_to_daily)
         heat = split_heating(unique_bases, base_to_daily, shares, heating_seed,
                              substation_name, feeder_name, unit=label_unit)
         daily_to_scen = heat["daily_to_scen"]
@@ -451,7 +454,7 @@ def run_mix(mix_name):
                     _fail(f"load {(loads or [ls])[0]} (loadshape {ls}) is labelled {label}, but building "
                           f"{building} is not in the {label} mapping for feeder {feeder_name}.")
             first = found[load_labels[0]]
-            rlc = int(first["REAL_LOAD_COUNT"])
+            rlc = building_list.load_count(first["REAL_LOAD_COUNT"])
             if rlc != len(loads):
                 n_count_diff += 1
             label_rows.append([feeder_name, mix_name, ls, load_labels[0], len(loads),
@@ -467,7 +470,7 @@ def run_mix(mix_name):
                     _fail(f"{pfile} of building {building} is not in the {label} required-parquet "
                           f"list for feeder {feeder_name}.")
                 if plan is None:
-                    w = int(row["REAL_LOAD_COUNT"]) * (n_g / len(loads))
+                    w = building_list.load_count(row["REAL_LOAD_COUNT"]) * (n_g / len(loads))
                 else:
                     # the grown curve: every existing load with its factor (a stretched
                     # customer with its a), every new load with its own factor
@@ -481,7 +484,7 @@ def run_mix(mix_name):
                             scale.append(a)
                         else:
                             scale.append(factor_of[base])
-                    w = (int(row["REAL_LOAD_COUNT"]) * sum(scale) / len(loads) if loads else 0.0) \
+                    w = (building_list.load_count(row["REAL_LOAD_COUNT"]) * sum(scale) / len(loads) if loads else 0.0) \
                         + sum(new_factors.get(ls, []))
                 weights[label][pfile] = weights[label].get(pfile, 0.0) + w
         if no_building:

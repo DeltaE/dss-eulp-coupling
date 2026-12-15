@@ -30,6 +30,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from pipeline_utils import load_config, resolve_config_path, resolve_day_path, resolve_work_path
 from pipeline_utils import STEPS_PER_DAY, horizon_days
 from pipeline_utils import growth_on, growth_settings, load_growth, read_growth_plan
+import building_list
 
 cfg = load_config()
 # Steps of every daily slice: 96 per day of the window (horizon_days in pipeline_config.yaml)
@@ -113,7 +114,8 @@ for folder_name, time_list in folder_timestamps.items():  # MODIFIED
                          next(iter(by_circuit.values())))
             kvar_ratios.setdefault(parquet_file, {})[folder_name] = [ratio] * N_STEPS
             continue
-        full_parquet_path = os.path.join(original_parquet_dir, parquet_file)
+        # building_assignment given: a building of a shape with several buildings takes the ratio of its shape
+        full_parquet_path = os.path.join(original_parquet_dir, building_list.shape_parquet(cfg, parquet_file))
 
         # print('what is the path?')
         # sys.exit()
