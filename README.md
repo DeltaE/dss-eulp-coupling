@@ -191,6 +191,69 @@ Without `--settings` a run is as before.
 
 `eulp_release` in `pipeline_config.yaml` names the ResStock and ComStock releases and their OEDI year folders (`residential_year` and `commercial_year`, both 2024). The current releases, 2024 `resstock_tmy3_release_2` and 2024 `comstock_amy2018_release_1`, keep the folder names `Metadata_<ST>_Residential`, `Metadata_<ST>_Commercial`, `parquet_residential_short_<date>_<ST>` and `parquet_commercial_<date>_comm_<ST>`. Any other release adds `_<year>_<release>` to the metadata folder and to the download folder of its dataset, so the files of two releases never mix. Phase 1 stops with `[FAIL]` when the metadata folder of such a release is missing under `eulp_metadata_root`.
 
+## A building list given by the caller
+
+By default Phase 4 draws one building for each load shape of the case. A caller that chooses the buildings itself hands its choice to a case with `building_assignment` in `pipeline_config.yaml`. The setting is off by default: under `mode: draw` a run is as before and writes no new file.
+
+```yaml
+# my_settings/pipeline_config.yaml
+building_assignment:
+  mode: given
+  file: buildings.csv
+```
+
+`file` is a path relative to the `--settings` folder, or an absolute path. `run_case.py` stops with `[FAIL]` before any phase on a mode other than `draw` or `given`, on `given` without a file, on a relative path without `--settings`, and on a file that does not exist. Both seasons of a case read the same file. `<run_dir>/settings/` holds a copy of the list, and `<run_dir>/resolved_case.yaml` names it in the block `building_assignment`.
+
+### The list
+
+The list is a UTF-8 CSV with the header `representative,shape,sector,bldg_id,count`. A byte order mark is accepted. It holds one row per feeder, load shape and building.
+
+| Column | Meaning |
+| --- | --- |
+| `representative` | the feeder, as the feeder registry names it, for example `uhs13_1247--udt4015` |
+| `shape` | the load shape as `Parquet_Name` of `parsed_loads_SUMMARY.csv`, for example `com_12774.parquet` |
+| `sector` | `res` or `com`, the prefix of `shape` |
+| `bldg_id` | the EULP building id, a whole number |
+| `count` | how many customers of the shape on that feeder take the building, a whole number of 1 or more |
+
+The list is per feeder: one shape may take other buildings on another feeder of the case. It covers the existing customers only. Rows of a feeder outside the case are printed and left out.
+
+### The checks of the list
+
+Phase 4 reads the list after Phase 3 and does not draw. `building_list.py` makes four checks. A failed check stops the run with `[FAIL]` before any later phase, and one message lists every failing row of its kind with the file, the feeder, the shape and the numbers.
+
+1. Format: the header, five fields a row, `sector`, whole numbers, and no row given twice for the same feeder, shape and building.
+2. Every `bldg_id` is in `Matched_Buildings` of its shape in the Phase 3 table of its sector, `<ws>/3_tolerance_matching/df_com_matches_out_<ST>.csv` or `df_res_matches_out_<ST>.csv`.
+3. For every feeder and shape, the counts add up to the existing customers of that shape on that feeder. A customer is a load name without its `_<n>` leg suffix. A customer whose Load lines name more than one loadshape counts for the first in sorted order. The message also prints the `REAL_LOAD_COUNT` of the shape.
+4. Every shape with an existing customer on a feeder of the case has rows for that feeder. A shape whose matched set is empty is the exception: it has no rows, Phase 4 prints one line for it, and its customers get no building, as under `draw`.
+
+A failed format check stops at once. Checks 2 to 4 are all made before the run stops.
+
+### Which customer takes which building
+
+Per feeder and shape, the customers sorted by name take the buildings sorted by `bldg_id` as numbers: the first `count` customers take the first building, the next ones the second, and so on. The result depends only on the list and the circuit. The row order of the file changes nothing, and two runs give the same circuit.
+
+ASSUMPTION: within a load shape the listed buildings go to the customers in a fixed order, customers by name and buildings by `bldg_id`. The list fixes how many customers of a shape take each building; another order moves buildings between customers of the same shape on the same feeder.
+
+Phase 4 writes `<ws>/4_quota_assignment/<ST>_building_assignment.csv`, one row per existing customer with a load shape, by feeder and customer name: `Feeder`, `customer`, `shape`, `sector`, `bldg_id`, `loadshape`. `bldg_id` is empty for a customer of a shape whose matched set is empty. Phase 4 also writes the two final lists of the draw, `<ST>_final_commercial.csv` and `<ST>_final_residential.csv`, with the descriptor row of each listed building, one row per `Chosen_Parquet` and building.
+
+### Loadshape names and the later phases
+
+When all customers of a shape on a feeder take one building, they keep the SMART-DS loadshape name `<type>_kw_<number>_pu`. Otherwise each building of that shape gets a loadshape name of its own on that feeder, `<type>_kw_<number>b<bldg_id>_pu`, with `Parquet_Name` `<type>_<number>b<bldg_id>.parquet`. Phase 4 stops when such a name is a loadshape name of the case already. It also stops when a Load line stays on a shape that the list gives several buildings while its customer takes its building from another shape.
+
+Every later phase gives each customer the profile of its own building.
+
+- Phase 5a fetches the files of the listed buildings and of no other, apart from a building the growth phase adds.
+- Phase 5b writes one row per feeder, loadshape and building in the map `<ST>_parquet_and_bldgs.csv` and in the recipe `<ST>_required_parquets_per_feeder.csv`. `REAL_LOAD_COUNT` of a row is the shape's `REAL_LOAD_COUNT` times the building's count over the sum of the shape's counts, and `Count_of_Load_Name` follows the same rule. A shape with one building keeps both as written.
+- Phase 5c writes the kW CSV of each loadshape from its building's curve. Phase 6 writes its kvar CSV with the kvar ratio of the SMART-DS shape.
+- The growth phase, phase `mix_days` and Phase 7b read `Loads.dss` and `LoadShapes.dss` of each feeder with every customer on its own loadshape. Phase 7b writes the copies in the circuit folder that way, `Loads_original.dss` and `LoadShapes_original.dss` included. The SMART-DS files are never written.
+- The heating split counts each loadshape of a feeder as one building profile, as before, so a shape with several buildings counts once for each of them.
+- The deploy finds the building of a PV or storage host by its loadshape name, as before.
+
+### The list and load growth
+
+The list covers existing customers only. A customer added by load growth takes the loadshape, and so the building, of the customer it copies. The growth phase reads the building the list gives each business, so the plan of a `given` run differs from the plan of a `draw` run where the buildings differ. A named load whose building is new to the feeder keeps its rule: its building comes under the loadshape name `com_kw_g<bldg_id>_pu`, and the list has no row for it.
+
 ## Repairs of the SMART-DS release
 
 Some feeders of the SMART-DS v0.9 Full Texas 2018 release contradict their own files, and OpenDSS cannot solve them as released or solves them at the wrong voltage. `smartds_repairs.py` holds one named repair for each of three such defects. Each repair has a detection rule that reads only the feeder's own files, a change that writes only values read from those files or computed from them, and a reason. Phase `pre` checks every feeder of the case, read only on the staged files. Phase 7b makes the change on the run's own copy of each feeder in its circuit folder. The staged files are never written, and a feeder without a defect runs as before.
@@ -890,6 +953,7 @@ Each circuit folder gets `baseline_review_items.csv`, one row per item built on 
 | Artifact | Producer | Consumer |
 | --- | --- | --- |
 | `commercial_data_SELECT_STATES.csv`, `residential_data_SELECT_STATES.csv` | `1_data_provenance` cluster `pipeline_state` | `3_tolerance_matching/phase3_match.py` |
+| `{STATE}_building_assignment.csv` (only under `building_assignment.mode: given`) | `building_list.py`, called by `4_quota_assignment/phase4_select.py` | `growth_plan.py`, `5b_profile_generation/scale_feeder_curves_impl.py`, `5b_profile_generation/find_max_day_curve_impl.py --mix`, `6_kvar_preparation/compute_kvar_kw_ratios.py`, `7_circuit_instantiation/instantiate_circuits.py` |
 | `{STATE}_required_parquets_per_feeder_dm.csv` | `5d_scenario_controls/get_scenario_csv_controls.py` | `5b_profile_generation/phase5b_variants_dm.py` |
 | `{STATE}_parquet_and_bldgs_dm.csv` | `5d_scenario_controls/get_scenario_csv_controls.py` | `5c_csv_conversion/parquet_to_csv.py` |
 | `profiles_use_bench/` | `7_circuit_instantiation/instantiate_circuits.py` | `7_circuit_instantiation/power_flow_sim_daily_EV_STO_DG_deploy.py` |

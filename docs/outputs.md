@@ -177,6 +177,21 @@ Phase 8:
 - With network growth on, `<ws>/7_circuit_instantiation/network_growth_summary.csv`: one row per circuit folder. Columns `circuit_folder`, `substation`, `feeder`, `scenario`, `rounds`, `planned_items`, `items`, `heads`, `new_feeders`, `express_km`, `express_km_by_code`, `rebuilt_km` and `rebuilt_km_by_code` (the length of the circuits whose LineCode changed, by new code), `second_circuit_km` and `second_circuit_km_by_code`, `transformers_replaced` and `transformers_replaced_by_kva` (by new kVA), `parallel_units` and `parallel_units_by_kva`, `regulators`, `regulator_units`, `regulator_kva`, `laterals_moved`, `laterals_moved_km`, `limits_over` (the limits still over, `<limit>:<count>`) and `regulators_replaced` (the rows of step `regulator_rating` in the circuit folder's `network_growth.csv`). The `_by_` columns hold `<value>:<amount>` pairs joined by `;`. `<ws>/7_circuit_instantiation/network_growth_built.yaml` holds the built items of every circuit folder.
 - With more than one head in a circuit, `feeder_head_kva` is the sum of the ratings of its heads: the kVA of the first winding of each head on a regulator (the head regulator and each copy of it) and the rating of each head on a line. A head without a rating adds 0. The data rows of `aggregate_m1.csv` and `aggregate_m2.csv` hold the sum over the heads (P and Q per phase added; currents added as phasors per phase; the voltages of the source bus), so every reader of the `data` rows sees the whole circuit. One extra set of rows per head carries `row_type` `head` and the head's number in the column `head`. The exports of every head on a transformer lose the channels of its neutral before the sum, so the data rows and the head rows have the columns of a line head.
 
+### Building list given by the caller
+
+Under `building_assignment.mode: given` (README, "A building list given by the caller") Phase 4 writes `<ws>/4_quota_assignment/<STATE>_building_assignment.csv`, and `<run_dir>/settings/` holds a copy of the caller's list. Under `draw` neither exists.
+
+| Column | Meaning |
+| --- | --- |
+| `Feeder` | the feeder of the customer |
+| `customer` | the load name without its `_<n>` leg suffix |
+| `shape` | the load shape of the customer, `Parquet_Name` of its first loadshape in sorted order |
+| `sector` | `res` or `com` |
+| `bldg_id` | the building the list gives the customer; empty for a shape whose matched set is empty |
+| `loadshape` | the loadshape name of the customer in every later phase: the SMART-DS name when its shape has one building on the feeder, else `<type>_kw_<number>b<bldg_id>_pu` |
+
+The table holds one row per existing customer with a load shape, by feeder in case order and by customer name. Both seasons of a case write the same table. In the map `<ws>/5b_profile_generation/<STATE>_parquet_and_bldgs.csv` a building of a shape with several buildings has a row of its own: `Yearly_Number` `<number>b<bldg_id>`, `Parquet_Name` `<type>_<number>b<bldg_id>.parquet`, and `Count_of_Load_Name` and `REAL_LOAD_COUNT` as the shape's value times the building's count over the sum of the shape's counts, which need not be whole. The profile CSVs, the loadshapes of `LoadShapes.dss` and the `daily=` names of `Loads.dss` in a circuit folder carry the same loadshape names.
+
 ### Baseline review
 
 With `baseline_review.mode: as_needed` in `growth.yaml` these files are added, with load growth on or off (README, "Baseline review"). With the mode `"off"` none of them is written.
