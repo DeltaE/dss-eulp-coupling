@@ -268,17 +268,21 @@ def reasons(why, rounds, max_rounds):
             dict((why or {}).get("points") or {}))
 
 
-def limits_table(before, after, low, range_a_low, under_before, under_after, why, high=None):
+def limits_table(before, after, low, range_a_low, under_before, under_after, why, high=None, range_b_low=None,
+                 under_b_before=None, under_b_after=None):
     """The rows of baseline_review_limits.csv. before and after: {limit: row of
     planning_limits.csv} of the first solve and of the last. low and high: the low and
     high value of the review's band; under_before and under_after: {customer: lowest
-    voltage} below range_a_low, the low value of Range A. Rows: customers_below_band,
-    customers_below_range_a, customers_above_band (with high), line, head, head_phase,
-    transformer and regulator_tap (the regulators that spent a step at a tap limit, when
+    voltage} below range_a_low, the low value of Range A; under_b_before and under_b_after:
+    the same below range_b_low, the low value of Range B. Rows: customers_below_band,
+    customers_below_range_a, customers_below_range_b (with range_b_low, under both bands),
+    customers_above_band (with high), line, head, head_phase, transformer and
+    regulator_tap (the regulators that spent a step at a tap limit, when
     planning_limits.csv holds the row), each with the count before, the count after, the
     worst element and value after and, when the limit is still over, why: one text for
     every row, or {row: text} (reasons). A customer below Range A and within the review's
-    band is counted and not repaired."""
+    band is counted and not repaired. A customer below Range B is below the review's band
+    under both bands, so its row takes the reason of customers_below_band."""
     def count(row):
         return int(float(row["elements_over"]))
     if not isinstance(why, dict):
@@ -298,6 +302,12 @@ def limits_table(before, after, low, range_a_low, under_before, under_after, why
     rows.append({"limit": "customers_below_range_a", "setting": f"{range_a_low} pu", "checked": v["elements_checked"],
                  "before": len(under_before), "after": len(under_after), "worst_element": worst,
                  "worst_value": under_after[worst] if worst else v["worst_value"], "reason": note})
+    if range_b_low is not None:
+        worst = min(under_b_after, key=lambda c: (under_b_after[c], c)) if under_b_after else ""
+        rows.append({"limit": "customers_below_range_b", "setting": f"{range_b_low} pu",
+                     "checked": v["elements_checked"], "before": len(under_b_before), "after": len(under_b_after),
+                     "worst_element": worst, "worst_value": under_b_after[worst] if worst else v["worst_value"],
+                     "reason": why["customers_below_band"] if under_b_after else ""})
     if high is not None and "voltage_high" in after:
         h = after["voltage_high"]
         rows.append({"limit": "customers_above_band", "setting": f"{high} pu", "checked": h["elements_checked"],
@@ -472,6 +482,7 @@ def review_feeder(feeder_name, source, cfg, g, review, mix, catalog, log):
     network_growth.write_built(os.path.join(out, BUILT_FILE), items)
     low, high = review["band"]
     range_a_low = float(g["planning_limits"]["voltage_bands"]["range_a"][0])
+    range_b_low = float(g["planning_limits"]["voltage_bands"]["range_b"][0])
     before = {r["limit"]: r for r in _csv_rows(os.path.join(first, "planning_limits.csv"))}
     after = {r["limit"]: r for r in _csv_rows(os.path.join(mcd, "planning_limits.csv"))}
     min_before = _load_min(os.path.join(first, "load_voltage_loads.csv"))
@@ -483,7 +494,8 @@ def review_feeder(feeder_name, source, cfg, g, review, mix, catalog, log):
             why = json.load(f)
     why_limits, why_customers = reasons(why, rounds, review["max_rounds"])
     limits = limits_table(before, after, low, range_a_low, _under(min_before, range_a_low),
-                          _under(min_after, range_a_low), why_limits, high)
+                          _under(min_after, range_a_low), why_limits, high, range_b_low,
+                          _under(min_before, range_b_low), _under(min_after, range_b_low))
     _write(os.path.join(out, LIMITS_FILE), limits, LIMIT_COLUMNS)
     net = network_growth.read_network("\n".join(feeder_texts(mcd).values()))
     unmet = unmet_rows(net, min_after, low, why_customers, max_after, high, why_limits)
@@ -496,10 +508,13 @@ def review_feeder(feeder_name, source, cfg, g, review, mix, catalog, log):
                         catalog["substation"], express, g["network_growth"])
     used = sum(1 for r in rounds if str(r["round"]).isdigit() and str(r["round"]) != "0" and str(r["converged"]) == "1")
     by = {r["limit"]: r for r in limits}
+    # the band's low value, then each of Range A and Range B that is not the band's: no level is printed twice
+    below_levels = [("customers_below_band", low)] + [
+        (key, value) for key, value in (("customers_below_range_a", range_a_low),
+                                        ("customers_below_range_b", range_b_low)) if value != low]
     line = (f"[review] {feeder_name}: {len(items)} items built in {used} rounds, applied to {len(folders)} circuit "
             f"folders; " + "; ".join(f"{label} {by[key]['before']} -> {by[key]['after']}" for key, label in (
-                ("customers_below_band", f"customers below {low} pu"),
-                ("customers_below_range_a", f"customers below {range_a_low} pu"),
+                *((key, f"customers below {value} pu") for key, value in below_levels),
                 ("customers_above_band", f"customers above {high} pu"), ("line", "lines over"),
                 ("head", "heads over"), ("head_phase", "heads over by phase"), ("transformer", "transformers over"),
                 ("regulator_tap", "regulators at a tap limit")) if key in by)

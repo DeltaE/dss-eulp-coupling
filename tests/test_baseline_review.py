@@ -277,10 +277,11 @@ def test_reasons():
 def test_limits_table_on_made_up_values():
     before, after = limit_rows(7, 0.81, 3, 2), limit_rows(2, 0.9, 0, 0)
     rows = br.limits_table(before, after, 0.9167, 0.95, {f"c{i}": 0.9 for i in range(12)},
-                           {"c1": 0.9, "c2": 0.91, "c3": 0.93, "c4": 0.94}, "no step applied")
+                           {"c1": 0.9, "c2": 0.91, "c3": 0.93, "c4": 0.94}, "no step applied", range_b_low=0.9167,
+                           under_b_before={f"c{i}": 0.9 for i in range(7)}, under_b_after={"c1": 0.9, "c2": 0.91})
     by = {r["limit"]: r for r in rows}
-    assert [r["limit"] for r in rows] == ["customers_below_band", "customers_below_range_a", "line", "head",
-                                          "head_phase", "transformer"]
+    assert [r["limit"] for r in rows] == ["customers_below_band", "customers_below_range_a", "customers_below_range_b",
+                                          "line", "head", "head_phase", "transformer"]
     assert (by["customers_below_band"]["before"], by["customers_below_band"]["after"]) == (7, 2)
     assert by["customers_below_band"]["reason"] == "no step applied" and by["customers_below_band"]["checked"] == "40"
     assert (by["customers_below_range_a"]["before"], by["customers_below_range_a"]["after"]) == (12, 4)
@@ -296,6 +297,27 @@ def test_limits_table_on_made_up_values():
     assert by["customers_below_range_a"]["reason"] == "1 within the review's band: counted, not repaired"
 
 
+def test_limits_table_counts_range_b_under_a_range_a_band():
+    before, after = limit_rows(12, 0.81, 0, 0), limit_rows(3, 0.9, 0, 0)
+    why = {row: f"why {row}" for row in br.LIMIT_KEYS}
+    under_after = {"c1": 0.91, "c2": 0.9, "c3": 0.93}
+    rows = br.limits_table(before, after, 0.95, 0.95, {f"c{i}": 0.9 for i in range(12)}, under_after, why, None, 0.9167,
+                           {f"c{i}": 0.9 for i in range(7)}, {"c1": 0.91, "c2": 0.9})
+    by = {r["limit"]: r for r in rows}
+    assert [r["limit"] for r in rows][:3] == ["customers_below_band", "customers_below_range_a",
+                                              "customers_below_range_b"]
+    assert (by["customers_below_band"]["before"], by["customers_below_band"]["after"]) == (12, 3)
+    assert by["customers_below_range_b"] == {
+        "limit": "customers_below_range_b", "setting": "0.9167 pu", "checked": "40", "before": 7, "after": 2,
+        "worst_element": "c2", "worst_value": 0.9, "reason": "why customers_below_band"}
+    # none below Range B after the review: no element, the lowest voltage of the feeder and no reason
+    rows = br.limits_table(before, limit_rows(1, 0.93, 0, 0), 0.95, 0.95, {"c1": 0.9}, {"c3": 0.93}, why, None, 0.9167,
+                           {"c1": 0.9}, {})
+    row = {r["limit"]: r for r in rows}["customers_below_range_b"]
+    assert (row["before"], row["after"], row["worst_element"]) == (1, 0, "")
+    assert (row["worst_value"], row["reason"]) == ("0.93", "")
+
+
 def test_customers_still_below_the_band():
     net = ng.read_network("\n".join([MASTER, LINECODES, LINES, TRANSFORMERS, LOADS]))
     rows = br.unmet_rows(net, {"load_a_1": 0.88, "load_a_2": 0.9}, 0.9167, "no step applied")
@@ -305,13 +327,13 @@ def test_customers_still_below_the_band():
 
 
 # ---------------------------------------------------------------- the review of one feeder
-def stub_deploy(scenario):
+def stub_deploy(scenario, band=(0.9167, 1.0583)):
     """A stub in the place of the deploy and its engine: it writes what the deploy leaves
     in ModifiedCircuitData/ for one of three courses of the rounds."""
     def run(folder, log):
         with open(os.path.join(folder, "scenario_assignments.json"), encoding="utf-8") as f:
             assign = json.load(f)
-        assert assign["baseline_review"] == {"band": [0.9167, 1.0583], "max_rounds": 50}
+        assert assign["baseline_review"] == {"band": list(band), "max_rounds": 50}
         assert assign["ev_loads"] == [] and "growth" not in assign and os.path.isfile(os.path.join(folder, br.RUNNER))
         assert os.path.isfile(os.path.join(folder, "..", "profiles_use_bench", FOLDER, "res_kw_1_pu.csv"))
         mcd = os.path.join(folder, "ModifiedCircuitData")
@@ -391,6 +413,25 @@ def test_review_builds_an_item_and_every_circuit_folder_starts_from_it(tmp_path,
     # a second review of the same circuit folders stops
     assert stops(br.apply_to_folder, str(root / FOLDER), FEEDER, [dict(ITEM)], CATALOG["feeders"][FEEDER],
                  CATALOG["substation"], None) == 1
+
+
+@pytest.mark.parametrize("name, band, levels", [("range_b", (0.9167, 1.0583), ["0.9167", "0.95"]),
+                                                ("range_a", (0.95, 1.05), ["0.95", "0.9167"])])
+def test_the_review_line_names_each_level_once(tmp_path, monkeypatch, name, band, levels):
+    ws, root = workspace(tmp_path)
+    monkeypatch.setenv("PIPELINE_WORK_ROOT", str(ws))
+    monkeypatch.setattr(br, "run_deploy", stub_deploy("built", band))
+    g = growth(f"baseline_review: {{mode: as_needed, voltage_band: {name}}}")
+    os.makedirs(ws / br.FOLDER)
+    with open(ws / br.FOLDER / "run_log.txt", "w", encoding="utf-8") as log:
+        line = br.review_feeder(FEEDER, str(tmp_path / "staged"), {"smartds_repairs": True}, g, br.settings(g), "base",
+                                CATALOG, log)[0]
+    parts = [p for p in line.split("; ") if p.startswith("customers below ")]
+    assert [p.split()[2] for p in parts] == levels                                 # the band's level first, each once
+    assert "customers below 0.9167 pu 1 -> 0" in parts
+    rows = {r["limit"]: r for r in csv.DictReader(open(ws / br.FOLDER / FOLDER / br.LIMITS_FILE, encoding="utf-8"))}
+    row = rows["customers_below_range_b"]
+    assert (row["setting"], row["before"], row["after"], row["reason"]) == ("0.9167 pu", "1", "0", "")
 
 
 def test_review_where_no_step_applies_goes_on_with_a_warning(tmp_path, monkeypatch):
