@@ -125,6 +125,10 @@ Verified again on 2026-12-10: a fresh clone at `202878a`, with the steps of netw
 
 Verified again on 2026-12-13: a fresh clone at `0fb99db`, with `max_rounds` of network growth and of the baseline review a backstop of 50 rounds, and load growth and the baseline review off by default, reproduced the eight case-seasons against the tree of `202878a` in the record above; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files, which record the commit and the start time, and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`. No file was in one tree only.
 
+Verified again on 2026-12-15: a fresh clone at `381d4d8`, with the building list given by the caller added and `building_assignment.mode` at its default `draw`, and load growth and the baseline review off by default, reproduced the eight case-seasons against the tree of `0fb99db` in the record above; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files, which record the commit and the start time, and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`. No file was in one tree only.
+
+Verified again on 2026-12-15: a fresh clone at `11f918a`, with the row of the customers below Range B added to the limits table of the baseline review, and `building_assignment.mode` at its default `draw` and load growth and the baseline review off by default, reproduced the eight case-seasons against the tree of `381d4d8` in the record above; of the 357,756 files compared, 357,684 matched byte for byte, and the rest were the 16 `run_log.txt` files, the eight `resolved_case.yaml` files, which record the commit and the start time, and the 48 deploy copies, which equal the deploy script at that commit apart from the line `ROOT`. No file was in one tree only.
+
 ## Run Sequence
 
 `run_case.py` runs every phase with the `PIPELINE_*` variables set. To run one phase by hand, run it through `run_case.py` from the repository root. `--phase <id>` runs that phase in the existing workspace:
@@ -190,6 +194,69 @@ The folder may also hold `given_days.csv`, the day the caller gives each feeder 
 Without `--settings` a run is as before.
 
 `eulp_release` in `pipeline_config.yaml` names the ResStock and ComStock releases and their OEDI year folders (`residential_year` and `commercial_year`, both 2024). The current releases, 2024 `resstock_tmy3_release_2` and 2024 `comstock_amy2018_release_1`, keep the folder names `Metadata_<ST>_Residential`, `Metadata_<ST>_Commercial`, `parquet_residential_short_<date>_<ST>` and `parquet_commercial_<date>_comm_<ST>`. Any other release adds `_<year>_<release>` to the metadata folder and to the download folder of its dataset, so the files of two releases never mix. Phase 1 stops with `[FAIL]` when the metadata folder of such a release is missing under `eulp_metadata_root`.
+
+## A building list given by the caller
+
+By default Phase 4 draws one building for each load shape of the case. A caller that chooses the buildings itself hands its choice to a case with `building_assignment` in `pipeline_config.yaml`. The setting is off by default: under `mode: draw` a run is as before and writes no new file.
+
+```yaml
+# my_settings/pipeline_config.yaml
+building_assignment:
+  mode: given
+  file: buildings.csv
+```
+
+`file` is a path relative to the `--settings` folder, or an absolute path. `run_case.py` stops with `[FAIL]` before any phase on a mode other than `draw` or `given`, on `given` without a file, on a relative path without `--settings`, and on a file that does not exist. Both seasons of a case read the same file. `<run_dir>/settings/` holds a copy of the list, and `<run_dir>/resolved_case.yaml` names it in the block `building_assignment`.
+
+### The list
+
+The list is a UTF-8 CSV with the header `representative,shape,sector,bldg_id,count`. A byte order mark is accepted. It holds one row per feeder, load shape and building.
+
+| Column | Meaning |
+| --- | --- |
+| `representative` | the feeder, as the feeder registry names it, for example `uhs13_1247--udt4015` |
+| `shape` | the load shape as `Parquet_Name` of `parsed_loads_SUMMARY.csv`, for example `com_12774.parquet` |
+| `sector` | `res` or `com`, the prefix of `shape` |
+| `bldg_id` | the EULP building id, a whole number |
+| `count` | how many customers of the shape on that feeder take the building, a whole number of 1 or more |
+
+The list is per feeder: one shape may take other buildings on another feeder of the case. It covers the existing customers only. Rows of a feeder outside the case are printed and left out.
+
+### The checks of the list
+
+Phase 4 reads the list after Phase 3 and does not draw. `building_list.py` makes four checks. A failed check stops the run with `[FAIL]` before any later phase, and one message lists every failing row of its kind with the file, the feeder, the shape and the numbers.
+
+1. Format: the header, five fields a row, `sector`, whole numbers, and no row given twice for the same feeder, shape and building.
+2. Every `bldg_id` is in `Matched_Buildings` of its shape in the Phase 3 table of its sector, `<ws>/3_tolerance_matching/df_com_matches_out_<ST>.csv` or `df_res_matches_out_<ST>.csv`.
+3. For every feeder and shape, the counts add up to the existing customers of that shape on that feeder. A customer is a load name without its `_<n>` leg suffix. A customer whose Load lines name more than one loadshape counts for the first in sorted order. The message also prints the `REAL_LOAD_COUNT` of the shape.
+4. Every shape with an existing customer on a feeder of the case has rows for that feeder. A shape whose matched set is empty is the exception: it has no rows, Phase 4 prints one line for it, and its customers get no building, as under `draw`.
+
+A failed format check stops at once. Checks 2 to 4 are all made before the run stops.
+
+### Which customer takes which building
+
+Per feeder and shape, the customers sorted by name take the buildings sorted by `bldg_id` as numbers: the first `count` customers take the first building, the next ones the second, and so on. The result depends only on the list and the circuit. The row order of the file changes nothing, and two runs give the same circuit.
+
+ASSUMPTION: within a load shape the listed buildings go to the customers in a fixed order, customers by name and buildings by `bldg_id`. The list fixes how many customers of a shape take each building; another order moves buildings between customers of the same shape on the same feeder.
+
+Phase 4 writes `<ws>/4_quota_assignment/<ST>_building_assignment.csv`, one row per existing customer with a load shape, by feeder and customer name: `Feeder`, `customer`, `shape`, `sector`, `bldg_id`, `loadshape`. `bldg_id` is empty for a customer of a shape whose matched set is empty. Phase 4 also writes the two final lists of the draw, `<ST>_final_commercial.csv` and `<ST>_final_residential.csv`, with the descriptor row of each listed building, one row per `Chosen_Parquet` and building.
+
+### Loadshape names and the later phases
+
+When all customers of a shape on a feeder take one building, they keep the SMART-DS loadshape name `<type>_kw_<number>_pu`. Otherwise each building of that shape gets a loadshape name of its own on that feeder, `<type>_kw_<number>b<bldg_id>_pu`, with `Parquet_Name` `<type>_<number>b<bldg_id>.parquet`. Phase 4 stops when such a name is a loadshape name of the case already. It also stops when a Load line stays on a shape that the list gives several buildings while its customer takes its building from another shape.
+
+Every later phase gives each customer the profile of its own building.
+
+- Phase 5a fetches the files of the listed buildings and of no other, apart from a building the growth phase adds.
+- Phase 5b writes one row per feeder, loadshape and building in the map `<ST>_parquet_and_bldgs.csv` and in the recipe `<ST>_required_parquets_per_feeder.csv`. `REAL_LOAD_COUNT` of a row is the shape's `REAL_LOAD_COUNT` times the building's count over the sum of the shape's counts, and `Count_of_Load_Name` follows the same rule. A shape with one building keeps both as written.
+- Phase 5c writes the kW CSV of each loadshape from its building's curve. Phase 6 writes its kvar CSV with the kvar ratio of the SMART-DS shape.
+- The growth phase, phase `mix_days` and Phase 7b read `Loads.dss` and `LoadShapes.dss` of each feeder with every customer on its own loadshape. Phase 7b writes the copies in the circuit folder that way, `Loads_original.dss` and `LoadShapes_original.dss` included. The SMART-DS files are never written.
+- The heating split counts each loadshape of a feeder as one building profile, as before, so a shape with several buildings counts once for each of them.
+- The deploy finds the building of a PV or storage host by its loadshape name, as before.
+
+### The list and load growth
+
+The list covers existing customers only. A customer added by load growth takes the loadshape, and so the building, of the customer it copies. The growth phase reads the building the list gives each business, so the plan of a `given` run differs from the plan of a `draw` run where the buildings differ. A named load whose building is new to the feeder keeps its rule: its building comes under the loadshape name `com_kw_g<bldg_id>_pu`, and the list has no row for it.
 
 ## Repairs of the SMART-DS release
 
@@ -535,7 +602,7 @@ ASSUMPTION: a new customer or block has the line lengths, line codes and transfo
 
 ### Named loads
 
-- `named_loads` adds `count` loads of ComStock `type` on `feeder`, present when `year` is at or below `growth_years`. The building is a seeded draw among the buildings of that type in the state's Phase 4 commercial selection. When the selection has none, it is a seeded draw among the buildings of that type in the state's Phase 1 ComStock metadata whose climate zone is the most common zone among the circuit's own businesses. That building is added to the Phase 5a download with the same upgrades as every other. The run stops with `[FAIL]` when the state has no such building.
+- `named_loads` adds `count` loads of ComStock `type` on `feeder`, present when `year` is at or below `growth_years`. The building is a seeded draw among the buildings of that type in the state's Phase 4 commercial selection. When the selection has none, it is a seeded draw among the buildings of that type in the state's Phase 1 ComStock metadata whose climate zone is the most common zone among the circuit's own businesses. That building is added to the Phase 5a download with the same upgrades as every other. The run stops with `[FAIL]` when the state has no such building. The climate zone is the most common `in.building_america_climate_zone` among the feeder's businesses in the Phase 4 selection, or in the caller's list under `building_assignment` `mode: given`; it is used only to draw the building of a named load whose type is not in that selection, and enters no rate, factor or limit.
 - The bus is the entry's `bus`, which must be a three-phase medium-voltage bus of the feeder. Without it, `named_load_bus` sets the bus: `seeded` is a seeded draw among the three-phase medium-voltage buses, `strongest` the one with the lowest positive-sequence impedance to the source bus along its path, `weakest` the highest. The voltage regulators on the path count by `regulators.path_impedance` (see "Voltage regulators").
 - The connection copies the existing business of the feeder whose SMART-DS kW is closest to the new load's annual peak kW. A medium-voltage template gives the new load a copy of its line from the chosen bus. A template behind a service transformer gives it a transformer and a copy of the template's secondary: the transformer has the smallest rating among the feeder's transformers of the template's phases and voltages that is at or above the new load's peak kVA.
 - When no such transformer is large enough, the load connects at medium voltage: one new three-phase line from the chosen bus to a new bus of its own, and one three-phase wye Load line at the circuit's base kV on that bus, with the whole customer's kW and kvar. The new line takes, among the LineCodes of the feeder's three-phase medium-voltage overhead lines longer than 1 m, the one with the smallest `normamps` at or above the load's peak current (peak kVA / (sqrt(3) x base kV)). When none carries the load it takes the largest, and the table says so. A feeder without an overhead code chooses among all its three-phase medium-voltage codes. The length is the median length of the lines that feed the feeder's own medium-voltage customers, or `named_load_mv_line_m` on a feeder without one. ASSUMPTION: the new line is overhead and takes the smallest code that carries the load, as the SMART-DS Greensboro feeders serve their medium-voltage customers; the default length is the median of the lines that feed the medium-voltage customers of two SMART-DS Greensboro feeders (NREL, SMART-DS Synthetic Electrical Network Data OpenDSS Models for SFO, GSO, and AUS, Open Energy Data Initiative, https://data.openei.org/submissions/2981). A longer line lowers the voltage at the new load.
@@ -751,7 +818,7 @@ baseline_review:
 `run_case.py` checks the three keys before any phase and stops with one `[FAIL]` line on a bad value. It also stops when the review is on and the mixes file holds no mix with 100 % baseline heating.
 
 - ASSUMPTION: a feeder that is outside its limits before any adoption is repaired first, on the building load of the data year, so that the network growth of a mix answers that mix and the planning year alone. A utility plans such repairs on its own measured load.
-- ASSUMPTION: the review repairs voltages below Range B, 0.9167 per unit, and counts the customers between Range B and Range A, 0.95 per unit, without repairing them. Range B is the wider of the two ANSI C84.1 service voltage bands (see "Planning limits"), so the review builds only what the wider band calls for. `range_a` builds more regulators.
+- ASSUMPTION: the review repairs voltages below Range B, 0.9167 per unit, and counts the customers between Range B and Range A, 0.95 per unit, without repairing them. Range B is the wider of the two ANSI C84.1 service voltage bands (see "Planning limits"), so the review builds only what the wider band calls for. `range_a` also repairs the customers between the two bands, so it builds more items or larger ones.
 
 ### The no-adoption circuit
 
@@ -785,7 +852,7 @@ The review writes one folder per feeder, `<ws>/baseline_review/<circuit folder o
 - `baseline_review_rounds.csv`: one row per round, with the columns of `network_growth_rounds.csv`. Round 0 is the first solve of the no-adoption circuit.
 - `baseline_review_items.csv`: one row per built item, with the columns of `network_growth.csv`.
 - `baseline_review_built.yaml`: the items in the format of `network_growth_built.yaml`, each with `mix: all`.
-- `baseline_review_limits.csv`: one row per limit, `customers_below_band`, `customers_below_range_a`, `customers_above_band`, `line`, `head`, `head_phase`, `transformer` and `regulator_tap`, with the count before the review, the count after, the worst element and its value after, and a reason when the limit is still over. Each limit has its own reason (see "Reasons" under "The steps"): `no step applies` with the notes of the steps that answer the limit, `rounds ended: max_rounds is <n>, and the step <step> still applies`, or `solve check failed` with the step.
+- `baseline_review_limits.csv`: one row per limit, `customers_below_band`, `customers_below_range_a`, `customers_below_range_b` (written under both bands), `customers_above_band`, `line`, `head`, `head_phase`, `transformer` and `regulator_tap`, with the count before the review, the count after, the worst element and its value after, and a reason when the limit is still over. Each limit has its own reason (see "Reasons" under "The steps"): `no step applies` with the notes of the steps that answer the limit, `rounds ended: max_rounds is <n>, and the step <step> still applies`, or `solve check failed` with the step.
 - `baseline_review_unmet.csv`: one row per customer still outside the review's band, those below it first, with its lowest and highest voltage, its service transformer, the line nearest it and its own reason: what each step called by voltage found for that customer, or the reason the rounds ended.
 
 Each circuit folder gets `baseline_review_items.csv`, one row per item built on its feeder files. `<ws>/baseline_review/run_log.txt` holds the lines of the review's deploys and, per feeder, one line with the items built and the counts before and after. Phase 7b prints that line too. `docs/outputs.md` lists the columns.
@@ -854,6 +921,7 @@ Each circuit folder gets `baseline_review_items.csv`, one row per item built on 
 - With load growth on, `heating_assignment__FULL.csv` and `heating_assignment__FULL.json` list only the loadshapes the feeder already had. The heating group of a loadshape new to the feeder is in `new_shape_labels` of `scenario_assignments.json`.
 - Under `matching_basis: annual_energy` one number stands for a building, so a matched building can have other peaks than its loadshape, and the peak of the feeder can move. A loadshape that lacks a month takes the sum over the months it has; no loadshape of the tracked cases lacks one.
 - A loadshape whose monthly peaks match no building within the largest tolerance takes the buildings of the next 5 % step that matches, so its profile is further from its SMART-DS peaks. The `Tolerance` column of `df_com_matches_out_<ST>.csv` and `df_res_matches_out_<ST>.csv` records the step reached.
+- Phase 3 matches the buildings of a feeder among the buildings of the whole state, so the climate zone that load growth reads from them for a named load can differ from the climate of the feeder's own county.
 - Phase 4 reuses a building only when every building that matches a loadshape is already taken, so two loadshapes of one feeder can run the curve of the same EULP building.
 - Phase 4 draws every representative building from one random stream seeded by `random_seed`, commercial buildings first and homes after. A change in the candidates of one loadshape or building type can therefore change the buildings drawn for others.
 - The forecast error of the valley rules is hourly and independent from hour to hour, while real forecast errors are correlated over hours.
@@ -890,6 +958,7 @@ Each circuit folder gets `baseline_review_items.csv`, one row per item built on 
 | Artifact | Producer | Consumer |
 | --- | --- | --- |
 | `commercial_data_SELECT_STATES.csv`, `residential_data_SELECT_STATES.csv` | `1_data_provenance` cluster `pipeline_state` | `3_tolerance_matching/phase3_match.py` |
+| `{STATE}_building_assignment.csv` (only under `building_assignment.mode: given`) | `building_list.py`, called by `4_quota_assignment/phase4_select.py` | `growth_plan.py`, `5b_profile_generation/scale_feeder_curves_impl.py`, `5b_profile_generation/find_max_day_curve_impl.py --mix`, `6_kvar_preparation/compute_kvar_kw_ratios.py`, `7_circuit_instantiation/instantiate_circuits.py` |
 | `{STATE}_required_parquets_per_feeder_dm.csv` | `5d_scenario_controls/get_scenario_csv_controls.py` | `5b_profile_generation/phase5b_variants_dm.py` |
 | `{STATE}_parquet_and_bldgs_dm.csv` | `5d_scenario_controls/get_scenario_csv_controls.py` | `5c_csv_conversion/parquet_to_csv.py` |
 | `profiles_use_bench/` | `7_circuit_instantiation/instantiate_circuits.py` | `7_circuit_instantiation/power_flow_sim_daily_EV_STO_DG_deploy.py` |

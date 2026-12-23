@@ -64,6 +64,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'deployer_modules'))
 from der_sizing import SEGMENTS, der_choice, der_switch, pick_hosts, segment_count
 import growth as growth_rules
 import smartds_repairs
+import building_list
 from pipeline_utils import smartds_repairs_on
 from pipeline_utils import work_mixes_file
 
@@ -321,7 +322,8 @@ for feeder in feeders:
     unique_bases  = set()
     base_to_daily = {}
     with loads_src.open('r', encoding='utf-8') as f:
-        for raw in f:
+        # building_assignment given: every customer on its own loadshape (building_list.py)
+        for raw in building_list.loads_lines(cfg, feeder_name, f):
             line = raw.strip()
             if not line.lower().startswith('new load.'): 
                 continue
@@ -340,7 +342,7 @@ for feeder in feeders:
     # collect the CSV names needed by LoadShapes.dss
     required_bases = set()
     with lshp_src.open("r", encoding="utf-8") as _f:
-        for _line in _f:
+        for _line in building_list.loadshape_lines(cfg, feeder_name, _f):
             if _line.strip().lower().startswith("new loadshape") and "file=" in _line.lower():
                 _m = re.search(r"New\s+Loadshape\.(\S+)\s", _line, flags=re.IGNORECASE)
                 if _m:
@@ -418,6 +420,8 @@ for feeder in feeders:
             for change in repairs:
                 print(smartds_repairs.repair_line(change))
         smartds_repairs.write_table(dst_folder / smartds_repairs.TABLE_FILE, repairs)
+        # building_assignment given: the copy's Loads.dss and LoadShapes.dss with every customer on its own loadshape
+        building_list.relabel_folder(cfg, feeder_name, dst_feeder_sub)
         print(f"\n✅ Created: {dst_folder_name}")
 
         # paths

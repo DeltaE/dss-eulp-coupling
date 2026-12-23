@@ -87,6 +87,7 @@ from pipeline_utils import (GROWTH_PLAN_DIR, GROWTH_PLAN_FILE, growth_infill_sha
                             network_growth_items, network_growth_on, resolve_config_path, resolve_work_path,
                             smartds_repairs_on)
 import smartds_repairs
+import building_list
 from baseline_review import review_on
 
 sys.path.insert(0, str(REPO_ROOT / "7_circuit_instantiation"))
@@ -264,6 +265,8 @@ def main():
         feeder, substation = feeder_dir.name, feeder_dir.parent.name
         texts = {fn.lower(): (feeder_dir / fn).read_text(encoding="utf-8")
                  for fn in sorted(os.listdir(feeder_dir)) if fn.lower().endswith(".dss")}
+        if "loads.dss" in texts:  # building_assignment given: every customer on its own loadshape
+            texts["loads.dss"] = building_list.loads_text(cfg, feeder, texts["loads.dss"])
         if smartds_repairs_on(cfg):  # the feeder as Phase 7b repairs its copy, in memory
             texts = smartds_repairs.repaired_texts(texts, smartds_repairs.check(texts, feeder)[0])
         try:
@@ -282,8 +285,10 @@ def main():
 
         # The building of each business, from the Phase 4 selection
         buildings, zones, own_ids = {}, Counter(), {}
+        # building_assignment given: the rows of this feeder's own buildings
+        by_feeder = building_list.final_by_parquet(cfg, feeder, by_parquet, final_rows)
         for b in businesses:
-            row = by_parquet.get(shape_parquet(sorted(cust[b]["shapes"])[0]))
+            row = by_feeder.get(shape_parquet(sorted(cust[b]["shapes"])[0]))
             if row is None or number(row.get(AREA_COL)) is None:
                 continue
             buildings[b] = {"type": row.get(TYPE_COL, ""), "sqft": number(row[AREA_COL]),

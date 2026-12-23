@@ -416,7 +416,8 @@ baseline_review:
   # ASSUMPTION: the review repairs voltages below Range B, 0.9167 per unit, and counts the
   # customers between Range B and Range A, 0.95 per unit, without repairing them. Range B
   # is the wider of the two ANSI C84.1 service voltage bands, so the review builds only what
-  # the wider band calls for. range_a builds more regulators.
+  # the wider band calls for. range_a also repairs the customers between the two bands, so
+  # it builds more items or larger ones.
   voltage_band: range_b
   # Rounds of as-needed steps after the first solve, a whole number, 0 or above. The rounds
   # end when no step applies; max_rounds is a backstop. The idea of a bound on upgrade

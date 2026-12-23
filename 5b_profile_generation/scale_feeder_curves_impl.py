@@ -12,6 +12,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from pipeline_utils import eulp_parquet_folder, load_config, load_feeder_registry, resolve_work_path
+import building_list
 
 START_PROCESS = time.time()
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -64,8 +65,11 @@ for feeder in relevant_feeders:
     # sys.exit()
 
     # Merge with final_commercial and final_residential to get bldg_id
-    commercial_merged_raw = df_feeder.merge(df_commercial, left_on=["Parquet_Name"], right_on=["Chosen_Parquet"], how="left")
-    residential_merged_raw = df_feeder.merge(df_residential, left_on=["Parquet_Name"], right_on=["Chosen_Parquet"], how="left")
+    # building_assignment given: a row per building of a shape, and the final rows of this feeder's own buildings
+    df_feeder, feeder_commercial, feeder_residential = building_list.feeder_frames(
+        cfg, feeder, df_feeder, df_commercial, df_residential)
+    commercial_merged_raw = df_feeder.merge(feeder_commercial, left_on=["Parquet_Name"], right_on=["Chosen_Parquet"], how="left")
+    residential_merged_raw = df_feeder.merge(feeder_residential, left_on=["Parquet_Name"], right_on=["Chosen_Parquet"], how="left")
 
     # Count before dropping NaNs
     initial_commercial_rows = len(commercial_merged_raw)
